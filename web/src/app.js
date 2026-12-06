@@ -615,11 +615,21 @@ const flushPendingDots = () => {
   S.pendingDots = [];
 };
 
-const snapshotElement = (el) => {
+const isMutableElement = (el) =>
+  el === S.action?.el ||
+  el.id === S.multi ||
+  (S.action?.type === 'point' && el.id === S.action.id) ||
+  (el.type === 'freedraw' && !el.finished);
+
+const snapshotElement = (el, copyMutable = false) => {
   const s = {};
   for (const k in el) {
     const v = el[k];
     if (v !== undefined) s[k] = v;
+  }
+  if (copyMutable) {
+    if (s.points) s.points = s.points.map((p) => p.slice());
+    if (s.pressures) s.pressures = s.pressures.slice();
   }
   return s;
 };
@@ -679,7 +689,7 @@ const commit = () => {
       snap[i] = prev;
       if (!changed && last[i] !== prev) changed = true;
     } else {
-      snap[i] = snapshotElement(el);
+      snap[i] = snapshotElement(el, isMutableElement(el));
       changed = true;
     }
   }

@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "build:web": "node scripts/build-web.mjs",
-    "test": "node scripts/build-web.mjs && node test/oracle.mjs",
+    "test": "node scripts/build-web.mjs && node test/oracle.mjs && node test/regression.mjs",
     "test:update": "node scripts/build-web.mjs && node test/oracle.mjs --update",
     "bench": "node scripts/build-web.mjs && node test/bench.mjs"
   },
