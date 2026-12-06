@@ -1061,7 +1061,9 @@ function onPointerMove(e) {
       const el = byId(S.multi);
       if (el) {
         const prev = el.points[el.points.length - 2];
-        el.points[el.points.length - 1] = e.shiftKey ? G.snapAngle(prev, p) : p;
+        const pts = el.points.slice();
+        pts[pts.length - 1] = e.shiftKey ? G.snapAngle(prev, p) : p;
+        el.points = pts;
         dirty();
       }
     }
@@ -1408,7 +1410,9 @@ function updatePoint(a, p, e) {
     const neighbor = a.index > 0 ? el.points[a.index - 1] : el.points[a.index + 1];
     if (neighbor) np = G.snapAngle(neighbor, np);
   }
-  el.points[a.index] = np;
+  const pts = el.points.slice();
+  pts[a.index] = np;
+  el.points = pts;
 }
 
 // --- creation ----------------------------------------------------------------
@@ -1450,7 +1454,7 @@ function startLinear(p) {
 
 function updateLinear(a, p, e) {
   if (G.dist(p, a.origin) > 4) a.moved = true;
-  a.el.points[1] = e.shiftKey ? G.snapAngle(a.origin, p) : p;
+  a.el.points = [a.el.points[0], e.shiftKey ? G.snapAngle(a.origin, p) : p];
 }
 
 const dedupe = (pts) => pts.filter((q, i) => i === 0 || G.dist(q, pts[i - 1]) > 2);
@@ -1480,8 +1484,7 @@ function multiDown(p, e) {
     return;
   }
   const q = e.shiftKey ? G.snapAngle(last, p) : p;
-  el.points[el.points.length - 1] = q;
-  el.points.push(q.slice());
+  el.points = [...el.points.slice(0, -1), q, q.slice()];
   dirty();
 }
 

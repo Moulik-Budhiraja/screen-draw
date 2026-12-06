@@ -106,7 +106,61 @@ try {
   assert.equal(result.afterUndoPressures, 2, 'undo snapshot must retain only the 2 pressures from when deferred commit ran');
   assert.equal(result.afterRedoPts, 5, 'redo must restore all 5 points');
   assert.equal(result.afterRedoPressures, 5, 'redo must restore all 5 pressures');
-  console.log('Regression PASSED (deferred commit mid-stroke snapshot isolation).');
+
+  // Regression 2: pressing Undo while dragging a line endpoint must not allow
+  // subsequent updatePoint() calls to mutate the restored history snapshot in place.
+  const pointDrag = await page.evaluate(() => {
+    window.SD.reset();
+    const canvas = document.getElementById('canvas');
+    const fire = (type, x, y) => {
+      canvas.dispatchEvent(new PointerEvent(type, {
+        bubbles: true,
+        button: 0,
+        buttons: type === 'pointerup' ? 0 : 1,
+        clientX: x,
+        clientY: y,
+        pointerId: 8,
+        pointerType: 'mouse',
+        pressure: 0.5,
+      }));
+    };
+    const key = (k, opts = {}) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...opts }));
+    };
+
+    // Create a line from (100, 100) to (300, 100) (auto-selected on pointerup).
+    key('w');
+    fire('pointerdown', 100, 100);
+    fire('pointermove', 300, 100);
+    fire('pointerup', 300, 100);
+
+    // Change its color to create a second history entry.
+    key('2', { code: 'Digit2' });
+
+    // Start dragging the right endpoint handle at (300, 100).
+    fire('pointerdown', 300, 100);
+    fire('pointermove', 340, 120);
+
+    // Press Undo mid-drag (restores the pre-color-change snapshot where endpoint is [300, 100]).
+    key('z', { metaKey: true });
+
+    // Continue dragging and release to commit the new endpoint position.
+    fire('pointermove', 380, 150);
+    fire('pointerup', 380, 150);
+
+    const movedEnd = window.SD.state.elements[0].points[1].slice();
+
+    // Undo the committed drag: must return to the original [300, 100] endpoint.
+    key('z', { metaKey: true });
+    const restoredEnd = window.SD.state.elements[0].points[1].slice();
+
+    return { movedEnd, restoredEnd };
+  });
+
+  assert.deepEqual(pointDrag.movedEnd, [380, 150], 'dragged endpoint should commit at [380, 150]');
+  assert.deepEqual(pointDrag.restoredEnd, [300, 100], 'undoing drag must restore original [300, 100] endpoint');
+
+  console.log('Regression PASSED (deferred commit + mid-drag undo snapshot isolation).');
 } finally {
   await cleanup();
   server.close();
