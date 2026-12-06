@@ -160,7 +160,56 @@ try {
   assert.deepEqual(pointDrag.movedEnd, [380, 150], 'dragged endpoint should commit at [380, 150]');
   assert.deepEqual(pointDrag.restoredEnd, [300, 100], 'undoing drag must restore original [300, 100] endpoint');
 
-  console.log('Regression PASSED (deferred commit + mid-drag undo snapshot isolation).');
+  // Regression 3: lazily loaded Excalifont unicode-range subsets (e.g. Ł in Excalifont-1)
+  // trigger document.fonts loadingdone, which must invalidate text layout and scene caches.
+  const fontReload = await page.evaluate(async () => {
+    window.SD.reset();
+    const el = {
+      id: 'subset_text',
+      type: 'text',
+      x: 100,
+      y: 100,
+      width: 1,
+      height: 1,
+      angle: 0,
+      strokeColor: '#1e1e1e',
+      backgroundColor: null,
+      strokeStyle: 'solid',
+      strokeWidth: 2,
+      seed: 1,
+      groupIds: [],
+      text: 'Łódź ∑',
+      fontSize: 28,
+    };
+    window.SD.state.elements.push(el);
+    // Force a render before subset fonts finish loading, then wait for all subsets.
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await Promise.all([
+      document.fonts.load('28px Excalifont', 'Łódź'),
+      document.fonts.load('28px Excalifont', '∑'),
+    ]);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const canvas = document.getElementById('canvas');
+    const afterLoadData = canvas.getContext('2d').getImageData(90, 90, 260, 60).data;
+    const afterLoadSum = afterLoadData.reduce((a, b) => a + b, 0);
+    const widthAfterLoad = el.width;
+
+    // Compare against a fresh full redraw after resetting cache via resize.
+    window.dispatchEvent(new Event('resize'));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const freshData = canvas.getContext('2d').getImageData(90, 90, 260, 60).data;
+    let diffs = 0;
+    for (let i = 0; i < afterLoadData.length; i++) {
+      if (afterLoadData[i] !== freshData[i]) diffs++;
+    }
+    return { afterLoadSum, widthAfterLoad, widthFresh: el.width, diffs };
+  });
+
+  assert.ok(fontReload.afterLoadSum > 0, 'subset text should render visible pixels');
+  assert.equal(fontReload.widthAfterLoad, fontReload.widthFresh, 'text width must update when subset font loads');
+  assert.equal(fontReload.diffs, 0, 'rendered pixels after subset load must match a fresh redraw');
+
+  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation).');
 } finally {
   await cleanup();
   server.close();

@@ -2129,10 +2129,12 @@ window.addEventListener('wheel', onWheel, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('keydown', onKeyDown, true);
 window.addEventListener('resize', resize);
-document.fonts?.load(font(FONT_SIZE)).then(() => {
+const onFontsLoaded = () => {
   fontVersion++;
   invalidateSceneCache();
   dirty();
-});
+};
+document.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
+document.fonts?.load(font(FONT_SIZE)).then(onFontsLoaded);
 resize();
 reset();
