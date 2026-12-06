@@ -249,9 +249,18 @@ const getBoxShapes = (el, w, h) => {
 // Mouse/trackpad strokes are constant width (Excalidraw's default); stylus strokes
 // use pressure for the original variable-width look.
 const freedrawPath = (el, origin) => {
-  const pts = el.points.map(([x, y], i) => [x - origin[0], y - origin[1], el.pressures?.[i] ?? 0.5]);
-  const outline = el.variable
-    ? getStroke(pts, {
+  const ox = origin[0];
+  const oy = origin[1];
+  const raw = el.points;
+  const len = raw.length;
+  const pts = new Array(len);
+  let outline;
+  if (el.variable) {
+    const pressures = el.pressures;
+    for (let i = 0; i < len; i++) {
+      pts[i] = [raw[i][0] - ox, raw[i][1] - oy, pressures ? (pressures[i] ?? 0.5) : 0.5];
+    }
+    outline = getStroke(pts, {
       simulatePressure: false,
       size: el.strokeWidth * 4.25,
       thinning: 0.6,
@@ -259,8 +268,12 @@ const freedrawPath = (el, origin) => {
       streamline: 0.2,
       easing: (t) => Math.sin((t * Math.PI) / 2),
       last: !!el.finished,
-    })
-    : getStroke(pts.map(([x, y]) => [x, y]), {
+    });
+  } else {
+    for (let i = 0; i < len; i++) {
+      pts[i] = [raw[i][0] - ox, raw[i][1] - oy];
+    }
+    outline = getStroke(pts, {
       simulatePressure: false,
       size: el.strokeWidth * 1.4 * 2,
       thinning: 0,
@@ -268,13 +281,15 @@ const freedrawPath = (el, origin) => {
       streamline: 0.5,
       last: !!el.finished,
     });
+  }
   const path = new Path2D();
-  if (!outline.length) return path;
+  const olen = outline.length;
+  if (!olen) return path;
   path.moveTo(outline[0][0], outline[0][1]);
-  for (let i = 0; i < outline.length; i++) {
-    const [x0, y0] = outline[i];
-    const [x1, y1] = outline[(i + 1) % outline.length];
-    path.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
+  for (let i = 0; i < olen; i++) {
+    const p0 = outline[i];
+    const p1 = outline[i + 1 < olen ? i + 1 : 0];
+    path.quadraticCurveTo(p0[0], p0[1], (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2);
   }
   path.closePath();
   return path;

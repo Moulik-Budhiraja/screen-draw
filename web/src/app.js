@@ -615,12 +615,75 @@ const flushPendingDots = () => {
   S.pendingDots = [];
 };
 
+const snapshotElement = (el) => {
+  const s = {};
+  for (const k in el) {
+    const v = el[k];
+    if (v !== undefined) s[k] = v;
+  }
+  return s;
+};
+
+const sameScalarArray = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+const samePointsArray = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i][0] !== b[i][0] || a[i][1] !== b[i][1]) return false;
+  }
+  return true;
+};
+
+const sameElement = (a, b) => {
+  if (a === b) return true;
+  let aCount = 0;
+  for (const k in a) {
+    const av = a[k];
+    if (av === undefined) continue;
+    aCount++;
+    const bv = b[k];
+    if (av === bv) continue;
+    if (k === 'points') {
+      if (!samePointsArray(av, bv)) return false;
+    } else if (k === 'pressures' || k === 'groupIds' || k === 'lines') {
+      if (!sameScalarArray(av, bv)) return false;
+    } else {
+      return false;
+    }
+  }
+  let bCount = 0;
+  for (const k in b) {
+    if (b[k] !== undefined) bCount++;
+  }
+  return aCount === bCount;
+};
+
 const commit = () => {
   flushPendingDots();
   syncBoundTexts();
-  const snap = clone(S.elements);
   const last = history.stack[history.index];
-  if (JSON.stringify(last) === JSON.stringify(snap)) return;
+  const prevById = new Map();
+  for (let i = 0; i < last.length; i++) prevById.set(last[i].id, last[i]);
+  let changed = S.elements.length !== last.length;
+  const snap = new Array(S.elements.length);
+  for (let i = 0; i < S.elements.length; i++) {
+    const el = S.elements[i];
+    const prev = prevById.get(el.id);
+    if (prev && sameElement(el, prev)) {
+      snap[i] = prev;
+      if (!changed && last[i] !== prev) changed = true;
+    } else {
+      snap[i] = snapshotElement(el);
+      changed = true;
+    }
+  }
+  if (!changed) return;
   history.stack.length = history.index + 1;
   history.stack.push(snap);
   if (history.stack.length > 300) history.stack.shift();
@@ -629,7 +692,13 @@ const commit = () => {
 
 const restore = (i) => {
   history.index = i;
-  S.elements = clone(history.stack[i]);
+  const target = history.stack[i];
+  const curById = new Map();
+  for (let j = 0; j < S.elements.length; j++) curById.set(S.elements[j].id, S.elements[j]);
+  S.elements = target.map((snap) => {
+    const cur = curById.get(snap.id);
+    return cur && sameElement(cur, snap) ? cur : snapshotElement(snap);
+  });
   S.selected = new Set([...S.selected].filter((id) => byId(id)));
   dirty();
 };
@@ -1107,11 +1176,11 @@ function selectDown(p, e) {
     if (h.kind === 'point') return startPointDrag(els[0], h.index, p);
     if (h.kind === 'mid') {
       const el = els[0];
-      el.points.splice(h.index + 1, 0, h.pos.slice());
+      el.points = [...el.points.slice(0, h.index + 1), h.pos.slice(), ...el.points.slice(h.index + 1)];
       return startPointDrag(el, h.index + 1, p);
     }
     const frame = currentFrame();
-    const orig = new Map(els.map((el) => [el.id, clone(el)]));
+    const orig = new Map(els.map((el) => [el.id, snapshotElement(el)]));
     if (h.kind === 'rotate') {
       const cx = frame.x + frame.w / 2;
       const cy = frame.y + frame.h / 2;
@@ -1150,7 +1219,7 @@ function selectDown(p, e) {
 
 function startMove(p) {
   const els = selectedEls();
-  S.action = { type: 'move', start: p, orig: new Map(els.map((el) => [el.id, clone(el)])) };
+  S.action = { type: 'move', start: p, orig: new Map(els.map((el) => [el.id, snapshotElement(el)])) };
   dirty();
 }
 
@@ -1315,7 +1384,8 @@ function updateRotate(a, p, e) {
 // --- line points -----------------------------------------------------------
 
 function startPointDrag(el, index, p) {
-  S.action = { type: 'point', id: el.id, index, start: p, orig: clone(el.points) };
+  el.points = el.points.slice();
+  S.action = { type: 'point', id: el.id, index, start: p, orig: el.points.map((pt) => pt.slice()) };
   dirty();
 }
 
@@ -1622,7 +1692,7 @@ const toggleDotted = () => {
 const nudge = (dx, dy) => {
   const els = selectedEls();
   if (!els.length) return;
-  for (const el of els) translate(el, clone(el), dx, dy);
+  for (const el of els) translate(el, snapshotElement(el), dx, dy);
   commit();
   dirty();
 };
@@ -1960,14 +2030,16 @@ const saveBoard = () => {
 };
 
 const showBoard = (index) => {
-  const elements = index === null ? [] : clone(boards.list[index].elements);
+  const src = index === null ? [] : boards.list[index].elements;
+  const snap = src.map(snapshotElement);
+  const elements = snap.map(snapshotElement);
   boards.index = index;
   boards.base = JSON.stringify(elements);
   S.elements = elements;
   S.selected.clear();
   S.action = null;
   S.erasing.clear();
-  history.stack = [clone(elements)];
+  history.stack = [snap];
   history.index = 0;
   bridge({ type: 'board', shot: (index !== null && boards.list[index].shot) || null });
   render();
