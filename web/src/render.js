@@ -6,6 +6,7 @@ import { boundsOfPoints, isBoxShape, isLinear, sampleCurve, dist } from './geome
 
 const generator = rough.generator();
 const shapeCache = new WeakMap();
+const freedrawPointsCache = new WeakMap();
 
 export const FONT_FAMILY = 'Excalifont, sans-serif, "Segoe UI Emoji"';
 export const LINE_HEIGHT = 1.25;
@@ -121,12 +122,127 @@ const buildShapes = (el, w, h, local) => {
   return [];
 };
 
-const cached = (el, key, make) => {
+const sameRelativePoints = (a, b) => {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  const ax0 = a[0][0];
+  const ay0 = a[0][1];
+  const bx0 = b[0][0];
+  const by0 = b[0][1];
+  for (let i = 1; i < a.length; i++) {
+    if (
+      Math.abs((a[i][0] - ax0) - (b[i][0] - bx0)) > 1e-6 ||
+      Math.abs((a[i][1] - ay0) - (b[i][1] - by0)) > 1e-6
+    ) return false;
+  }
+  return true;
+};
+
+const getFreedrawPath = (el, origin) => {
+  const pts = el.points;
+  const len = pts.length;
+  const finished = !!el.finished;
+  const variable = !!el.variable;
+  const sw = el.strokeWidth;
+  const pressures = el.pressures;
+
+  const byPts = freedrawPointsCache.get(pts);
+  if (
+    byPts &&
+    byPts.len === len &&
+    byPts.finished === finished &&
+    byPts.strokeWidth === sw &&
+    byPts.variable === variable &&
+    byPts.pressures === pressures
+  ) {
+    return byPts.path;
+  }
+
+  const prev = shapeCache.get(el);
+  let path;
+  if (
+    prev &&
+    prev.type === 'freedraw' &&
+    prev.len === len &&
+    prev.finished === finished &&
+    prev.strokeWidth === sw &&
+    prev.variable === variable &&
+    prev.pressures === pressures &&
+    sameRelativePoints(pts, prev.points)
+  ) {
+    path = prev.path;
+  } else {
+    path = freedrawPath(el, origin);
+  }
+  const entry = { type: 'freedraw', points: pts, len, finished, strokeWidth: sw, variable, pressures, path };
+  freedrawPointsCache.set(pts, entry);
+  shapeCache.set(el, entry);
+  return path;
+};
+
+const getLinearShapes = (el, x0, y0, x1, y1) => {
+  const pts = el.points;
   const hit = shapeCache.get(el);
-  if (hit && hit.key === key) return hit.value;
-  const value = make();
-  shapeCache.set(el, { key, value });
-  return value;
+  if (
+    hit &&
+    hit.type === el.type &&
+    hit.strokeColor === el.strokeColor &&
+    hit.strokeStyle === el.strokeStyle &&
+    hit.strokeWidth === el.strokeWidth &&
+    hit.seed === el.seed &&
+    hit.local.length === pts.length
+  ) {
+    let same = true;
+    for (let i = 0; i < pts.length; i++) {
+      if (hit.local[i][0] !== pts[i][0] - x0 || hit.local[i][1] !== pts[i][1] - y0) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return hit.shapes;
+  }
+  const local = pts.map(([x, y]) => [x - x0, y - y0]);
+  const shapes = buildShapes(el, x1 - x0, y1 - y0, local);
+  shapeCache.set(el, {
+    type: el.type,
+    strokeColor: el.strokeColor,
+    strokeStyle: el.strokeStyle,
+    strokeWidth: el.strokeWidth,
+    seed: el.seed,
+    local,
+    shapes,
+  });
+  return shapes;
+};
+
+const getBoxShapes = (el, w, h) => {
+  const hit = shapeCache.get(el);
+  if (
+    hit &&
+    hit.type === el.type &&
+    hit.w === w &&
+    hit.h === h &&
+    hit.strokeColor === el.strokeColor &&
+    hit.backgroundColor === el.backgroundColor &&
+    hit.strokeStyle === el.strokeStyle &&
+    hit.strokeWidth === el.strokeWidth &&
+    hit.seed === el.seed
+  ) {
+    return hit.shapes;
+  }
+  const shapes = buildShapes(el, w, h);
+  shapeCache.set(el, {
+    type: el.type,
+    w,
+    h,
+    strokeColor: el.strokeColor,
+    backgroundColor: el.backgroundColor,
+    strokeStyle: el.strokeStyle,
+    strokeWidth: el.strokeWidth,
+    seed: el.seed,
+    shapes,
+  });
+  return shapes;
 };
 
 // perfect-freehand outline -> Path2D with the same quadratic smoothing Excalidraw uses.
@@ -234,16 +350,13 @@ export const drawElement = (ctx, rc, el, alpha = 1) => {
   ctx.lineCap = 'round';
   if (el.type === 'freedraw') {
     const origin = el.points[0];
-    const key = `${el.points.length}|${el.points.map((p) => `${(p[0] - origin[0]).toFixed(1)},${(p[1] - origin[1]).toFixed(1)}`).join(';')}|${el.finished}|${el.strokeWidth}|${el.variable}`;
-    const path = cached(el, key, () => freedrawPath(el, origin));
+    const path = getFreedrawPath(el, origin);
     ctx.translate(origin[0], origin[1]);
     ctx.fillStyle = el.strokeColor;
     ctx.fill(path);
   } else if (isLinear(el)) {
     const [x0, y0, x1, y1] = boundsOfPoints(el.points);
-    const local = el.points.map(([x, y]) => [x - x0, y - y0]);
-    const key = `${el.type}|${local.map((p) => p.join(',')).join(';')}|${el.strokeColor}|${el.strokeStyle}|${el.strokeWidth}|${el.seed}`;
-    const shapes = cached(el, key, () => buildShapes(el, x1 - x0, y1 - y0, local));
+    const shapes = getLinearShapes(el, x0, y0, x1, y1);
     ctx.translate(x0, y0);
     shapes.forEach((s) => rc.draw(s));
   } else {
@@ -254,8 +367,7 @@ export const drawElement = (ctx, rc, el, alpha = 1) => {
     ctx.translate(-w / 2, -h / 2);
     if (el.type === 'text') drawText(ctx, el);
     else {
-      const key = `${el.type}|${w}|${h}|${el.strokeColor}|${el.backgroundColor}|${el.strokeStyle}|${el.strokeWidth}|${el.seed}`;
-      const shapes = cached(el, key, () => buildShapes(el, w, h));
+      const shapes = getBoxShapes(el, w, h);
       shapes.forEach((s) => rc.draw(s));
     }
   }
