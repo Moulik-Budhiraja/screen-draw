@@ -8,7 +8,13 @@ import { launchHeadlessWebKit } from './browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const overlayPath = path.join(root, 'build', 'overlay.html');
+
+function argValue(flag) {
+  const idx = process.argv.indexOf(flag);
+  return idx !== -1 && idx + 1 < process.argv.length ? process.argv[idx + 1] : null;
+}
+
+const overlayPath = path.resolve(argValue('--html') || path.join(root, 'build', 'overlay.html'));
 
 function startStaticServer(htmlPath) {
   const html = fs.readFileSync(htmlPath);
@@ -77,7 +83,6 @@ async function benchFrozenBoards(url) {
       window.__SD_HISTORY = history;
       window.webkit = { messageHandlers: { bridge: { postMessage() {} } } };
 
-      // Capture the app's render() function from the first requestAnimationFrame(render) call.
       const origRAF = window.requestAnimationFrame.bind(window);
       window.__sdRenderFn = null;
       window.requestAnimationFrame = (cb) => {
@@ -95,8 +100,7 @@ async function benchFrozenBoards(url) {
     await page.evaluate(() => document.fonts.ready);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-    // Navigate up through the 3 frozen boards: index 2 (300), index 1 (100), index 0 (20).
-    // Test in ascending order: first press ArrowUp 3 times to reach index 0 (20), then ArrowDown to 1 (100) and 2 (300).
+    // Navigate to index 0 (20), then step forward to 1 (100) and 2 (300).
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
@@ -106,21 +110,19 @@ async function benchFrozenBoards(url) {
       if (idx > 0) await page.keyboard.press('ArrowDown');
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-      // 1. Static render() over >= 200 frames (batched to overcome WebKit's 1 ms performance.now() step)
+      // 1. Static render() over >= 200 frames (adaptive batch so 1 ms timer resolves sub-0.01 ms).
       const staticStats = await page.evaluate(() => {
         const render = window.__sdRenderFn;
         if (!render) throw new Error('Could not capture render()');
-        // Warmup
         for (let i = 0; i < 10; i++) render();
 
-        // Probe batch size so each sample spans >= 25 ms for sub-0.05ms accuracy on 1ms timer.
         let batch = 1;
-        while (batch < 200) {
+        while (batch < 4096) {
           const t0 = performance.now();
           for (let i = 0; i < batch; i++) render();
           const dt = performance.now() - t0;
           if (dt >= 25) break;
-          batch = Math.min(200, batch * 2);
+          batch = Math.min(4096, batch * 2);
         }
 
         const sampleCount = batch === 1 ? 200 : Math.max(15, Math.ceil(200 / batch));
@@ -136,18 +138,16 @@ async function benchFrozenBoards(url) {
         samples.sort((a, b) => a - b);
         const mid = Math.floor(samples.length / 2);
         const medianMs = samples.length % 2 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2;
-        const p95Ms = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))];
         return {
           elements: window.SD.state.elements.length,
           batch,
           totalFrames: sampleCount * batch,
           medianMs,
           meanMs: totalMs / (sampleCount * batch),
-          p95Ms,
         };
       });
 
-      // 2. Active drawing on top of frozen board: 200 frames adding 1 point per frame to a live stroke
+      // 2. Active drawing on top of frozen board: 200 frames adding 1 point/frame to a live stroke.
       const activeDrawStats = await page.evaluate(() => {
         const render = window.__sdRenderFn;
         const canvas = document.getElementById('canvas');
@@ -163,81 +163,70 @@ async function benchFrozenBoards(url) {
             pressure: 0.5,
           }));
         };
-        // Start a live stroke
-        fire('pointerdown', 100, 100);
-        render();
 
-        // Warmup 10 points
-        for (let i = 1; i <= 10; i++) {
-          fire('pointermove', 100 + i * 3, 100 + Math.sin(i * 0.2) * 20);
+        const runOneStroke200 = () => {
+          fire('pointerdown', 100, 100);
           render();
-        }
-
-        // Time 200 live drawing frames (batched into 20 chunks of 10 frames so 1ms timer resolves 0.1ms)
-        const chunks = 20;
-        const perChunk = 10;
-        const samples = [];
-        let totalMs = 0;
-        let step = 11;
-        for (let c = 0; c < chunks; c++) {
           const t0 = performance.now();
-          for (let k = 0; k < perChunk; k++, step++) {
-            fire('pointermove', 100 + (step % 350) * 3, 100 + Math.floor(step / 350) * 80 + Math.sin(step * 0.2) * 25);
+          for (let i = 1; i <= 200; i++) {
+            fire('pointermove', 100 + i * 3, 100 + Math.sin(i * 0.2) * 25);
             render();
           }
           const dt = performance.now() - t0;
-          totalMs += dt;
-          samples.push(dt / perChunk);
-        }
-        // Cancel the temporary live stroke so board stays clean
-        fire('pointerup', 200, 200);
-        window.SD.state.elements.pop();
-        render();
+          fire('pointerup', 700, 100);
+          window.SD.state.elements.pop();
+          render();
+          return dt / 200;
+        };
 
+        // Warmup
+        const probe = runOneStroke200();
+        const rounds = probe < 1 ? 7 : 3;
+        const samples = [];
+        for (let r = 0; r < rounds; r++) samples.push(runOneStroke200());
         samples.sort((a, b) => a - b);
-        const mid = Math.floor(samples.length / 2);
-        const medianMs = samples.length % 2 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2;
         return {
-          medianMs,
-          meanMs: totalMs / (chunks * perChunk),
+          medianMs: samples[Math.floor(samples.length / 2)],
+          rounds,
         };
       });
 
-      // 3. Dragging 1 selected stroke on the frozen board for 200 frames
+      // 3. Dragging 1 selected stroke on the frozen board for 200 frames.
       const moveStats = await page.evaluate(() => {
         const render = window.__sdRenderFn;
         const el = window.SD.state.elements[window.SD.state.elements.length - 1];
         const origPoints = el.points.map((p) => p.slice());
         window.SD.state.selected = new Set([el.id]);
+        // Warmup 2 frames so the prefix cache splits out the moving stroke
+        el.points = origPoints.map(([x, y]) => [x + 1, y + 1]);
+        render();
+        el.points = origPoints.map(([x, y]) => [x + 2, y + 2]);
         render();
 
-        const chunks = 20;
-        const perChunk = 10;
-        const samples = [];
-        let totalMs = 0;
-        let step = 0;
-        for (let c = 0; c < chunks; c++) {
+        const run200 = (mult) => {
           const t0 = performance.now();
-          for (let k = 0; k < perChunk; k++, step++) {
+          for (let step = 0; step < 200 * mult; step++) {
             const dx = (step % 40) - 20;
             const dy = ((step * 3) % 40) - 20;
             el.points = origPoints.map(([x, y]) => [x + dx, y + dy]);
             render();
           }
-          const dt = performance.now() - t0;
-          totalMs += dt;
-          samples.push(dt / perChunk);
-        }
+          return (performance.now() - t0) / (200 * mult);
+        };
+
+        const probe = run200(1);
+        const mult = probe < 0.2 ? 5 : 1;
+        const rounds = probe < 1 ? 5 : 3;
+        const samples = [];
+        for (let r = 0; r < rounds; r++) samples.push(run200(mult));
         el.points = origPoints;
         window.SD.state.selected.clear();
         render();
 
         samples.sort((a, b) => a - b);
-        const mid = Math.floor(samples.length / 2);
-        const medianMs = samples.length % 2 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2;
         return {
-          medianMs,
-          meanMs: totalMs / (chunks * perChunk),
+          medianMs: samples[Math.floor(samples.length / 2)],
+          rounds,
         };
       });
 
@@ -284,7 +273,6 @@ async function benchSessionMemory(url) {
     const pid = getWebContentPid();
     const memBefore = measureProcessMemory(pid);
 
-    // Draw 200 strokes of 200 points each onto a fresh board.
     const sessionStats = await page.evaluate(() => {
       const canvas = document.getElementById('canvas');
       const fire = (type, x, y) => {
@@ -303,7 +291,7 @@ async function benchSessionMemory(url) {
       const STROKES = 200;
       const PTS = 200;
       const tStart = performance.now();
-      const commitTimes = [];
+      let totalCommitMs = 0;
 
       for (let s = 0; s < STROKES; s++) {
         const baseX = 60 + (s % 20) * 55;
@@ -316,11 +304,10 @@ async function benchSessionMemory(url) {
         }
         const tc0 = performance.now();
         fire('pointerup', baseX + 80, baseY + 30);
-        commitTimes.push(performance.now() - tc0);
+        totalCommitMs += performance.now() - tc0;
       }
       const totalDrawMs = performance.now() - tStart;
 
-      // Measure 25 undos and 25 redos via keyboard shortcuts.
       const tu0 = performance.now();
       for (let i = 0; i < 25; i++) {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true }));
@@ -330,36 +317,34 @@ async function benchSessionMemory(url) {
       }
       const undoRedo50Ms = performance.now() - tu0;
 
-      commitTimes.sort((a, b) => a - b);
-      const mid = Math.floor(commitTimes.length / 2);
-      const medianCommitMs = commitTimes[mid];
-      const p95CommitMs = commitTimes[Math.floor(commitTimes.length * 0.95)];
-
       return {
         strokes: window.SD.state.elements.length,
         totalDrawMs,
-        medianCommitMs,
-        p95CommitMs,
+        avgCommitMs: totalCommitMs / STROKES,
         undoRedo50Ms,
         avgUndoRedoMs: undoRedo50Ms / 50,
       };
     });
 
-    // Let WebKit finish any pending frame / settle before reading process footprint.
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    await new Promise((r) => setTimeout(r, 300));
-    const memAfter = measureProcessMemory(pid);
+    const memPeak = measureProcessMemory(pid);
+
+    // Wait for JSC idle GC to sweep temporary PointerEvent garbage so retained heap is measured cleanly.
+    await new Promise((r) => setTimeout(r, 3000));
+    const memRetained = measureProcessMemory(pid);
+
+    const delta = (a, b, key) => (a && b && a[key] != null && b[key] != null ? a[key] - b[key] : null);
 
     return {
       sessionStats,
       memBefore,
-      memAfter,
-      deltaFootprintMB: memAfter && memBefore && memAfter.footprintMB != null && memBefore.footprintMB != null
-        ? memAfter.footprintMB - memBefore.footprintMB : null,
-      deltaWebkitMallocMB: memAfter && memBefore && memAfter.webkitMallocMB != null && memBefore.webkitMallocMB != null
-        ? memAfter.webkitMallocMB - memBefore.webkitMallocMB : null,
-      deltaRssMB: memAfter && memBefore && memAfter.rssMB != null && memBefore.rssMB != null
-        ? memAfter.rssMB - memBefore.rssMB : null,
+      memPeak,
+      memRetained,
+      peakDeltaFootprintMB: delta(memPeak, memBefore, 'footprintMB'),
+      peakDeltaWebkitMallocMB: delta(memPeak, memBefore, 'webkitMallocMB'),
+      retainedDeltaFootprintMB: delta(memRetained, memBefore, 'footprintMB'),
+      retainedDeltaWebkitMallocMB: delta(memRetained, memBefore, 'webkitMallocMB'),
+      retainedDeltaRssMB: delta(memRetained, memBefore, 'rssMB'),
     };
   } finally {
     await cleanup();
@@ -378,10 +363,10 @@ try {
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify({ boards, memory }, null, 2));
   } else {
-    console.log('=== Render Benchmark (Playwright WebKit headless, 1280x800 @2x) ===');
+    console.log(`=== Render Benchmark (${path.relative(root, overlayPath)}, WebKit headless 1280x800 @2x) ===`);
     for (const [name, r] of Object.entries(boards)) {
       console.log(
-        `${name.padEnd(15)} | static median=${r.static.medianMs.toFixed(3)}ms (mean=${r.static.meanMs.toFixed(3)}ms, batch=${r.static.batch}) | ` +
+        `${name.padEnd(15)} | static=${r.static.medianMs.toFixed(4)}ms (batch=${r.static.batch}) | ` +
         `activeDraw=${r.activeDraw.medianMs.toFixed(3)}ms | moveSel=${r.moveSelected.medianMs.toFixed(3)}ms`
       );
     }
@@ -389,14 +374,18 @@ try {
     const s = memory.sessionStats;
     console.log(
       `strokes=${s.strokes} | totalDraw=${s.totalDrawMs.toFixed(0)}ms | ` +
-      `commit median=${s.medianCommitMs.toFixed(2)}ms p95=${s.p95CommitMs.toFixed(2)}ms | ` +
+      `avgCommit=${s.avgCommitMs.toFixed(2)}ms | ` +
       `undo/redo avg=${s.avgUndoRedoMs.toFixed(2)}ms (50 ops=${s.undoRedo50Ms.toFixed(0)}ms)`
     );
     const fmt = (v) => (v == null ? 'n/a' : `${v.toFixed(1)} MB`);
     console.log(
-      `Footprint: ${fmt(memory.memBefore?.footprintMB)} -> ${fmt(memory.memAfter?.footprintMB)} (delta ${fmt(memory.deltaFootprintMB)}) | ` +
-      `WebKit Malloc: ${fmt(memory.memBefore?.webkitMallocMB)} -> ${fmt(memory.memAfter?.webkitMallocMB)} (delta ${fmt(memory.deltaWebkitMallocMB)}) | ` +
-      `RSS: ${fmt(memory.memBefore?.rssMB)} -> ${fmt(memory.memAfter?.rssMB)} (delta ${fmt(memory.deltaRssMB)})`
+      `Peak     | Footprint: ${fmt(memory.memBefore?.footprintMB)} -> ${fmt(memory.memPeak?.footprintMB)} (+${fmt(memory.peakDeltaFootprintMB)}) | ` +
+      `WebKit Malloc: ${fmt(memory.memBefore?.webkitMallocMB)} -> ${fmt(memory.memPeak?.webkitMallocMB)} (+${fmt(memory.peakDeltaWebkitMallocMB)})`
+    );
+    console.log(
+      `Retained | Footprint: ${fmt(memory.memBefore?.footprintMB)} -> ${fmt(memory.memRetained?.footprintMB)} (+${fmt(memory.retainedDeltaFootprintMB)}) | ` +
+      `WebKit Malloc: ${fmt(memory.memBefore?.webkitMallocMB)} -> ${fmt(memory.memRetained?.webkitMallocMB)} (+${fmt(memory.retainedDeltaWebkitMallocMB)}) | ` +
+      `RSS: ${fmt(memory.memBefore?.rssMB)} -> ${fmt(memory.memRetained?.rssMB)} (+${fmt(memory.retainedDeltaRssMB)})`
     );
   }
 } finally {
