@@ -65,6 +65,22 @@ const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
 const rc = rough.canvas(canvas);
 
+// Offscreen prefix cache: holds S.elements[0 .. sceneEntries.length - 1]
+// rendered at the exact same resolution and DPR as the main canvas.
+const sceneCanvas = document.createElement('canvas');
+const sceneCtx = sceneCanvas.getContext('2d');
+const sceneRc = rough.canvas(sceneCanvas);
+let sceneDpr = 0;
+let sceneEntries = [];
+let pendingTailEntry = null;
+let fontVersion = 0;
+const textLayoutCache = new WeakMap();
+
+const invalidateSceneCache = () => {
+  sceneEntries.length = 0;
+  pendingTailEntry = null;
+};
+
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -91,21 +107,284 @@ const resize = () => {
   dirty();
 };
 
+const snapshotRenderEntry = (el, editingId) => {
+  if (el.containerId) return { el, containerId: el.containerId };
+  const alpha = S.erasing.has(el.id) ? 0.2 : 1;
+  if (el.type === 'freedraw') {
+    const p0 = el.points[0];
+    return {
+      el,
+      containerId: undefined,
+      alpha,
+      type: 'freedraw',
+      strokeColor: el.strokeColor,
+      strokeWidth: el.strokeWidth,
+      points: el.points,
+      ptsLen: el.points.length,
+      p0x: p0?.[0],
+      p0y: p0?.[1],
+      finished: !!el.finished,
+      variable: !!el.variable,
+      pressures: el.pressures,
+    };
+  }
+  if (G.isLinear(el)) {
+    return {
+      el,
+      containerId: undefined,
+      alpha,
+      type: el.type,
+      strokeColor: el.strokeColor,
+      strokeStyle: el.strokeStyle,
+      strokeWidth: el.strokeWidth,
+      seed: el.seed,
+      ptsSnap: el.points.map((p) => [p[0], p[1]]),
+    };
+  }
+  const boundHidden = !!(el.boundTextId && el.boundTextId === editingId);
+  const bt = el.boundTextId && !boundHidden ? byId(el.boundTextId) : null;
+  return {
+    el,
+    containerId: undefined,
+    alpha,
+    type: el.type,
+    x: el.x,
+    y: el.y,
+    width: el.width,
+    height: el.height,
+    angle: el.angle || 0,
+    strokeColor: el.strokeColor,
+    backgroundColor: el.backgroundColor,
+    strokeStyle: el.strokeStyle,
+    strokeWidth: el.strokeWidth,
+    seed: el.seed,
+    text: el.text,
+    fontSize: el.fontSize,
+    lines: el.lines,
+    boundTextId: el.boundTextId,
+    boundHidden,
+    bt,
+    btText: bt?.text,
+    btFontSize: bt?.fontSize,
+    btColor: bt?.strokeColor,
+    btX: bt?.x,
+    btY: bt?.y,
+    btW: bt?.width,
+    btH: bt?.height,
+    btAngle: bt ? (bt.angle || 0) : 0,
+    btLines: bt?.lines,
+  };
+};
+
+const renderEntryMatches = (entry, el, editingId) => {
+  if (entry.el !== el) return false;
+  if (el.containerId) return entry.containerId === el.containerId;
+  if (entry.containerId) return false;
+  const alpha = S.erasing.has(el.id) ? 0.2 : 1;
+  if (entry.alpha !== alpha || entry.type !== el.type) return false;
+  if (el.type === 'freedraw') {
+    const p0 = el.points[0];
+    return (
+      entry.points === el.points &&
+      entry.ptsLen === el.points.length &&
+      entry.p0x === p0?.[0] &&
+      entry.p0y === p0?.[1] &&
+      entry.finished === !!el.finished &&
+      entry.variable === !!el.variable &&
+      entry.strokeColor === el.strokeColor &&
+      entry.strokeWidth === el.strokeWidth &&
+      entry.pressures === el.pressures
+    );
+  }
+  if (G.isLinear(el)) {
+    if (
+      entry.strokeColor !== el.strokeColor ||
+      entry.strokeStyle !== el.strokeStyle ||
+      entry.strokeWidth !== el.strokeWidth ||
+      entry.seed !== el.seed ||
+      entry.ptsSnap.length !== el.points.length
+    ) return false;
+    for (let i = 0; i < el.points.length; i++) {
+      if (entry.ptsSnap[i][0] !== el.points[i][0] || entry.ptsSnap[i][1] !== el.points[i][1]) return false;
+    }
+    return true;
+  }
+  if (
+    entry.x !== el.x ||
+    entry.y !== el.y ||
+    entry.width !== el.width ||
+    entry.height !== el.height ||
+    entry.angle !== (el.angle || 0) ||
+    entry.strokeColor !== el.strokeColor ||
+    entry.backgroundColor !== el.backgroundColor ||
+    entry.strokeStyle !== el.strokeStyle ||
+    entry.strokeWidth !== el.strokeWidth ||
+    entry.seed !== el.seed ||
+    entry.text !== el.text ||
+    entry.fontSize !== el.fontSize ||
+    entry.lines !== el.lines ||
+    entry.boundTextId !== el.boundTextId
+  ) return false;
+  const boundHidden = !!(el.boundTextId && el.boundTextId === editingId);
+  if (entry.boundHidden !== boundHidden) return false;
+  if (el.boundTextId && !boundHidden) {
+    const bt = byId(el.boundTextId);
+    if (
+      entry.bt !== bt ||
+      entry.btText !== bt?.text ||
+      entry.btFontSize !== bt?.fontSize ||
+      entry.btColor !== bt?.strokeColor ||
+      entry.btX !== bt?.x ||
+      entry.btY !== bt?.y ||
+      entry.btW !== bt?.width ||
+      entry.btH !== bt?.height ||
+      entry.btAngle !== (bt ? (bt.angle || 0) : 0) ||
+      entry.btLines !== bt?.lines
+    ) return false;
+  }
+  return true;
+};
+
+const drawTopLevel = (targetCtx, targetRc, el, editingId) => {
+  if (el.containerId) return;
+  const alpha = S.erasing.has(el.id) ? 0.2 : 1;
+  drawElement(targetCtx, targetRc, el, alpha);
+  if (el.boundTextId && el.boundTextId !== editingId) {
+    const t = byId(el.boundTextId);
+    if (t) drawElement(targetCtx, targetRc, t, alpha);
+  }
+};
+
+const activeBakeLimit = () => {
+  const els = S.elements;
+  let limit = els.length;
+  const a = S.action;
+  if (a) {
+    if (a.type === 'freedraw' || a.type === 'create-box' || a.type === 'create-linear') {
+      const idx = els.indexOf(a.el);
+      if (idx !== -1 && idx < limit) limit = idx;
+    } else if (a.type === 'move' || a.type === 'resize' || a.type === 'rotate') {
+      for (let i = 0; i < limit; i++) {
+        if (a.orig.has(els[i].id)) {
+          limit = i;
+          break;
+        }
+      }
+    } else if (a.type === 'point') {
+      for (let i = 0; i < limit; i++) {
+        if (els[i].id === a.id) {
+          limit = i;
+          break;
+        }
+      }
+    }
+  }
+  if (S.multi) {
+    for (let i = 0; i < limit; i++) {
+      if (els[i].id === S.multi) {
+        limit = i;
+        break;
+      }
+    }
+  }
+  if (S.erasing.size) {
+    for (let i = 0; i < limit; i++) {
+      if (S.erasing.has(els[i].id)) {
+        limit = i;
+        break;
+      }
+    }
+  }
+  return limit;
+};
+
 function render() {
   frameRequested = false;
   syncBoundTexts();
   const dpr = window.devicePixelRatio || 1;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, innerWidth, innerHeight);
-  const editingId = S.editing?.id;
-  for (const el of S.elements) {
-    if (el.containerId) continue;
-    const alpha = S.erasing.has(el.id) ? 0.2 : 1;
-    drawElement(ctx, rc, el, alpha);
-    if (el.boundTextId && el.boundTextId !== editingId) {
-      const t = byId(el.boundTextId);
-      if (t) drawElement(ctx, rc, t, alpha);
+  const els = S.elements;
+  const n = els.length;
+
+  if (n === 0) {
+    if (sceneEntries.length || sceneCanvas.width || sceneCanvas.height) {
+      sceneEntries.length = 0;
+      pendingTailEntry = null;
+      sceneCanvas.width = 0;
+      sceneCanvas.height = 0;
+      sceneDpr = 0;
     }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    drawSelection();
+    drawMarquee();
+    drawSizeHint();
+    return;
+  }
+
+  const editingId = S.editing?.id;
+  if (sceneCanvas.width !== canvas.width || sceneCanvas.height !== canvas.height || sceneDpr !== dpr) {
+    sceneCanvas.width = canvas.width;
+    sceneCanvas.height = canvas.height;
+    sceneDpr = dpr;
+    sceneEntries.length = 0;
+    pendingTailEntry = null;
+  }
+
+  const limit = activeBakeLimit();
+  const checkMax = Math.min(sceneEntries.length, limit);
+  let matchLen = 0;
+  while (matchLen < checkMax && renderEntryMatches(sceneEntries[matchLen], els[matchLen], editingId)) {
+    matchLen++;
+  }
+
+  if (matchLen < sceneEntries.length) {
+    // Prefix invalidated: rebuild cache up to matchLen (not baking the mutated element yet).
+    sceneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sceneCtx.clearRect(0, 0, innerWidth, innerHeight);
+    sceneEntries.length = 0;
+    for (let i = 0; i < matchLen; i++) {
+      drawTopLevel(sceneCtx, sceneRc, els[i], editingId);
+      sceneEntries.push(snapshotRenderEntry(els[i], editingId));
+    }
+    pendingTailEntry = matchLen < limit ? snapshotRenderEntry(els[matchLen], editingId) : null;
+  } else if (matchLen < limit) {
+    if (pendingTailEntry) {
+      if (renderEntryMatches(pendingTailEntry, els[matchLen], editingId)) {
+        // Tail element settled: incrementally bake remaining static elements.
+        pendingTailEntry = null;
+        sceneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        for (let i = matchLen; i < limit; i++) {
+          drawTopLevel(sceneCtx, sceneRc, els[i], editingId);
+          sceneEntries.push(snapshotRenderEntry(els[i], editingId));
+        }
+      } else {
+        // Still mutating every frame: keep unbaked without rebuilding sceneCanvas.
+        pendingTailEntry = snapshotRenderEntry(els[matchLen], editingId);
+      }
+    } else {
+      // Incrementally append newly added static elements onto sceneCanvas.
+      sceneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (matchLen === 0) sceneCtx.clearRect(0, 0, innerWidth, innerHeight);
+      for (let i = matchLen; i < limit; i++) {
+        drawTopLevel(sceneCtx, sceneRc, els[i], editingId);
+        sceneEntries.push(snapshotRenderEntry(els[i], editingId));
+      }
+    }
+  } else {
+    pendingTailEntry = null;
+  }
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (sceneEntries.length > 0) {
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(sceneCanvas, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+  } else {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  for (let i = sceneEntries.length; i < n; i++) {
+    drawTopLevel(ctx, rc, els[i], editingId);
   }
   drawSelection();
   drawMarquee();
@@ -229,6 +508,25 @@ const layoutText = (t) => {
   if (t.containerId) {
     const c = byId(t.containerId);
     if (!c) return;
+    const hit = textLayoutCache.get(t);
+    if (
+      hit &&
+      hit.fontVersion === fontVersion &&
+      hit.text === t.text &&
+      hit.fontSize === t.fontSize &&
+      hit.container === c &&
+      hit.cx === c.x &&
+      hit.cy === c.y &&
+      hit.cw === c.width &&
+      hit.ch === c.height &&
+      hit.ca === c.angle &&
+      t.lines === hit.lines &&
+      t.x === hit.tx &&
+      t.y === hit.ty &&
+      t.width === hit.tw &&
+      t.height === hit.th &&
+      t.angle === hit.ta
+    ) return;
     const maxW = Math.max(1, boundMaxWidth(c));
     t.lines = wrapText(t.text, t.fontSize, maxW);
     t.width = Math.max(...t.lines.map((l) => measureWidth(l, t.fontSize)), 0);
@@ -244,10 +542,47 @@ const layoutText = (t) => {
     t.x = cx - t.width / 2;
     t.y = cy - t.height / 2;
     t.angle = c.angle;
+    textLayoutCache.set(t, {
+      fontVersion,
+      text: t.text,
+      fontSize: t.fontSize,
+      container: c,
+      cx: c.x,
+      cy: c.y,
+      cw: c.width,
+      ch: c.height,
+      ca: c.angle,
+      lines: t.lines,
+      tx: t.x,
+      ty: t.y,
+      tw: t.width,
+      th: t.height,
+      ta: t.angle,
+    });
   } else {
+    const hit = textLayoutCache.get(t);
+    if (
+      hit &&
+      hit.fontVersion === fontVersion &&
+      hit.container === null &&
+      hit.text === t.text &&
+      hit.fontSize === t.fontSize &&
+      t.lines === hit.lines &&
+      t.width === hit.tw &&
+      t.height === hit.th
+    ) return;
     t.lines = t.text.split('\n');
     t.width = Math.max(...t.lines.map((l) => measureWidth(l, t.fontSize)), 1);
     t.height = t.lines.length * lh;
+    textLayoutCache.set(t, {
+      fontVersion,
+      container: null,
+      text: t.text,
+      fontSize: t.fontSize,
+      lines: t.lines,
+      tw: t.width,
+      th: t.height,
+    });
   }
 };
 
@@ -280,12 +615,85 @@ const flushPendingDots = () => {
   S.pendingDots = [];
 };
 
+const isMutableElement = (el) =>
+  el === S.action?.el ||
+  el.id === S.multi ||
+  (S.action?.type === 'point' && el.id === S.action.id) ||
+  (el.type === 'freedraw' && !el.finished);
+
+const snapshotElement = (el, copyMutable = false) => {
+  const s = {};
+  for (const k in el) {
+    const v = el[k];
+    if (v !== undefined) s[k] = v;
+  }
+  if (copyMutable) {
+    if (s.points) s.points = s.points.map((p) => p.slice());
+    if (s.pressures) s.pressures = s.pressures.slice();
+  }
+  return s;
+};
+
+const sameScalarArray = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+const samePointsArray = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i][0] !== b[i][0] || a[i][1] !== b[i][1]) return false;
+  }
+  return true;
+};
+
+const sameElement = (a, b) => {
+  if (a === b) return true;
+  let aCount = 0;
+  for (const k in a) {
+    const av = a[k];
+    if (av === undefined) continue;
+    aCount++;
+    const bv = b[k];
+    if (av === bv) continue;
+    if (k === 'points') {
+      if (!samePointsArray(av, bv)) return false;
+    } else if (k === 'pressures' || k === 'groupIds' || k === 'lines') {
+      if (!sameScalarArray(av, bv)) return false;
+    } else {
+      return false;
+    }
+  }
+  let bCount = 0;
+  for (const k in b) {
+    if (b[k] !== undefined) bCount++;
+  }
+  return aCount === bCount;
+};
+
 const commit = () => {
   flushPendingDots();
   syncBoundTexts();
-  const snap = clone(S.elements);
   const last = history.stack[history.index];
-  if (JSON.stringify(last) === JSON.stringify(snap)) return;
+  const prevById = new Map();
+  for (let i = 0; i < last.length; i++) prevById.set(last[i].id, last[i]);
+  let changed = S.elements.length !== last.length;
+  const snap = new Array(S.elements.length);
+  for (let i = 0; i < S.elements.length; i++) {
+    const el = S.elements[i];
+    const prev = prevById.get(el.id);
+    if (prev && sameElement(el, prev)) {
+      snap[i] = prev;
+      if (!changed && last[i] !== prev) changed = true;
+    } else {
+      snap[i] = snapshotElement(el, isMutableElement(el));
+      changed = true;
+    }
+  }
+  if (!changed) return;
   history.stack.length = history.index + 1;
   history.stack.push(snap);
   if (history.stack.length > 300) history.stack.shift();
@@ -294,7 +702,13 @@ const commit = () => {
 
 const restore = (i) => {
   history.index = i;
-  S.elements = clone(history.stack[i]);
+  const target = history.stack[i];
+  const curById = new Map();
+  for (let j = 0; j < S.elements.length; j++) curById.set(S.elements[j].id, S.elements[j]);
+  S.elements = target.map((snap) => {
+    const cur = curById.get(snap.id);
+    return cur && sameElement(cur, snap) ? cur : snapshotElement(snap);
+  });
   S.selected = new Set([...S.selected].filter((id) => byId(id)));
   dirty();
 };
@@ -647,7 +1061,9 @@ function onPointerMove(e) {
       const el = byId(S.multi);
       if (el) {
         const prev = el.points[el.points.length - 2];
-        el.points[el.points.length - 1] = e.shiftKey ? G.snapAngle(prev, p) : p;
+        const pts = el.points.slice();
+        pts[pts.length - 1] = e.shiftKey ? G.snapAngle(prev, p) : p;
+        el.points = pts;
         dirty();
       }
     }
@@ -772,11 +1188,11 @@ function selectDown(p, e) {
     if (h.kind === 'point') return startPointDrag(els[0], h.index, p);
     if (h.kind === 'mid') {
       const el = els[0];
-      el.points.splice(h.index + 1, 0, h.pos.slice());
+      el.points = [...el.points.slice(0, h.index + 1), h.pos.slice(), ...el.points.slice(h.index + 1)];
       return startPointDrag(el, h.index + 1, p);
     }
     const frame = currentFrame();
-    const orig = new Map(els.map((el) => [el.id, clone(el)]));
+    const orig = new Map(els.map((el) => [el.id, snapshotElement(el)]));
     if (h.kind === 'rotate') {
       const cx = frame.x + frame.w / 2;
       const cy = frame.y + frame.h / 2;
@@ -815,7 +1231,7 @@ function selectDown(p, e) {
 
 function startMove(p) {
   const els = selectedEls();
-  S.action = { type: 'move', start: p, orig: new Map(els.map((el) => [el.id, clone(el)])) };
+  S.action = { type: 'move', start: p, orig: new Map(els.map((el) => [el.id, snapshotElement(el)])) };
   dirty();
 }
 
@@ -980,7 +1396,8 @@ function updateRotate(a, p, e) {
 // --- line points -----------------------------------------------------------
 
 function startPointDrag(el, index, p) {
-  S.action = { type: 'point', id: el.id, index, start: p, orig: clone(el.points) };
+  el.points = el.points.slice();
+  S.action = { type: 'point', id: el.id, index, start: p, orig: el.points.map((pt) => pt.slice()) };
   dirty();
 }
 
@@ -993,7 +1410,9 @@ function updatePoint(a, p, e) {
     const neighbor = a.index > 0 ? el.points[a.index - 1] : el.points[a.index + 1];
     if (neighbor) np = G.snapAngle(neighbor, np);
   }
-  el.points[a.index] = np;
+  const pts = el.points.slice();
+  pts[a.index] = np;
+  el.points = pts;
 }
 
 // --- creation ----------------------------------------------------------------
@@ -1035,7 +1454,7 @@ function startLinear(p) {
 
 function updateLinear(a, p, e) {
   if (G.dist(p, a.origin) > 4) a.moved = true;
-  a.el.points[1] = e.shiftKey ? G.snapAngle(a.origin, p) : p;
+  a.el.points = [a.el.points[0], e.shiftKey ? G.snapAngle(a.origin, p) : p];
 }
 
 const dedupe = (pts) => pts.filter((q, i) => i === 0 || G.dist(q, pts[i - 1]) > 2);
@@ -1065,8 +1484,7 @@ function multiDown(p, e) {
     return;
   }
   const q = e.shiftKey ? G.snapAngle(last, p) : p;
-  el.points[el.points.length - 1] = q;
-  el.points.push(q.slice());
+  el.points = [...el.points.slice(0, -1), q, q.slice()];
   dirty();
 }
 
@@ -1287,7 +1705,7 @@ const toggleDotted = () => {
 const nudge = (dx, dy) => {
   const els = selectedEls();
   if (!els.length) return;
-  for (const el of els) translate(el, clone(el), dx, dy);
+  for (const el of els) translate(el, snapshotElement(el), dx, dy);
   commit();
   dirty();
 };
@@ -1625,14 +2043,16 @@ const saveBoard = () => {
 };
 
 const showBoard = (index) => {
-  const elements = index === null ? [] : clone(boards.list[index].elements);
+  const src = index === null ? [] : boards.list[index].elements;
+  const snap = src.map(snapshotElement);
+  const elements = snap.map(snapshotElement);
   boards.index = index;
   boards.base = JSON.stringify(elements);
   S.elements = elements;
   S.selected.clear();
   S.action = null;
   S.erasing.clear();
-  history.stack = [clone(elements)];
+  history.stack = [snap];
   history.index = 0;
   bridge({ type: 'board', shot: (index !== null && boards.list[index].shot) || null });
   render();
@@ -1709,6 +2129,12 @@ window.addEventListener('wheel', onWheel, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('keydown', onKeyDown, true);
 window.addEventListener('resize', resize);
-document.fonts?.load(font(FONT_SIZE)).then(() => dirty());
+const onFontsLoaded = () => {
+  fontVersion++;
+  invalidateSceneCache();
+  dirty();
+};
+document.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
+document.fonts?.load(font(FONT_SIZE)).then(onFontsLoaded);
 resize();
 reset();

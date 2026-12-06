@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build:web": "node scripts/build-web.mjs",
+    "test": "node scripts/build-web.mjs && node test/oracle.mjs && node test/regression.mjs",
+    "test:update": "node scripts/build-web.mjs && node test/oracle.mjs --update",
+    "bench": "node scripts/build-web.mjs && node test/bench.mjs"
   },
   "keywords": [],
   "author": "",
@@ -13,6 +16,7 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "perfect-freehand": "^1.2.3",
+    "playwright": "^1.65.2",
     "roughjs": "^4.6.6"
   }
 }
