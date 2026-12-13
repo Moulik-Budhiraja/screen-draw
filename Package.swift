@@ -20,5 +20,6 @@ let package = Package(
                 .linkedFramework("WebKit"),
             ]
         ),
+        .testTarget(name: "ScreenDrawTests", dependencies: ["ScreenDraw"]),
     ]
 )

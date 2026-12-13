@@ -1757,6 +1757,45 @@ const copySelection = () => {
   return true;
 };
 
+// Draw just the ink, in the original still's pixels. The visible canvas can
+// have a different scale, selection handles, a size hint, or a live backdrop.
+function annotationCrop(shot, width, height, scale) {
+  if (!shot || shot !== currentShot() || S.action || S.multi) return null;
+  if (S.editing) commitText();
+  syncBoundTexts();
+  const elements = S.selected.size
+    ? S.elements.filter((el) => S.selected.has(el.id) || S.selected.has(el.containerId))
+    : S.elements;
+  if (!elements.length) return null;
+
+  const [left, top, right, bottom] = G.unionAABB(elements);
+  // Leave room for nearby UI, including a few lines around a marked word.
+  const padding = 80;
+  const x = Math.max(0, Math.floor((left - padding) * scale));
+  const y = Math.max(0, Math.floor((top - padding) * scale));
+  const endX = Math.min(width, Math.ceil((right + padding) * scale));
+  const endY = Math.min(height, Math.ceil((bottom + padding) * scale));
+  if (endX <= x || endY <= y) return null;
+
+  const layer = document.createElement('canvas');
+  layer.width = endX - x;
+  layer.height = endY - y;
+  try {
+    const context = layer.getContext('2d');
+    const renderer = rough.canvas(layer);
+    context.setTransform(scale, 0, 0, scale, -x, -y);
+    for (const el of elements) drawTopLevel(context, renderer, el, null);
+    // An off-screen mark's padding alone can intersect the still.
+    const pixels = context.getImageData(0, 0, layer.width, layer.height).data;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i]) return { x, y, png: layer.toDataURL().split(',')[1] };
+    }
+    return null;
+  } finally {
+    layer.width = layer.height = 0;
+  }
+}
+
 const paste = () => {
   if (!S.clipboard?.length) return;
   const tops = S.clipboard.filter((el) => !el.containerId);
@@ -2021,6 +2060,8 @@ const persistBoards = () => {
   }
 };
 
+const currentShot = () => boards.index === null ? boards.shot : boards.list[boards.index].shot;
+
 // Save the current board as the newest entry if it has content and differs
 // from what was loaded.
 const saveBoard = () => {
@@ -2032,7 +2073,7 @@ const saveBoard = () => {
   if (!elements.length || json === boards.base) return;
   // A new board keeps the still it was drawn on; an edited copy keeps the
   // original's.
-  const shot = boards.index === null ? boards.shot : boards.list[boards.index].shot;
+  const shot = currentShot();
   const board = { savedAt: Date.now(), elements: JSON.parse(json) };
   if (shot) board.shot = shot;
   boards.list.push(board);
@@ -2108,6 +2149,7 @@ async function close() {
 }
 
 window.SD = {
+  annotationCrop,
   reset,
   close,
   show(shot) {

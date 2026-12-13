@@ -25,6 +25,7 @@ An invisible macOS helper for drawing on top of your screen, in Excalidraw's sty
 | ⌘↑ / ⌘↓ | Bring forward / send backward (add ⇧ or ⌥ for front / back) |
 | ⌘Z / ⌘⇧Z | Undo / redo |
 | ⌘C / ⌘V / ⌘X / ⌘D | Copy / paste at cursor / cut / duplicate |
+| ⌘⇧C | Copy a PNG of the selection and the screen around it, then return to your previous app. With nothing selected, it includes all marks. It uses the board’s original still even in live mode. If the still is missing or there’s nothing to copy, ScreenDraw beeps and stays open. |
 | ⌘A | Select all |
 | Delete | Delete selection |
 | Scroll | Size of the next things you place (stroke, pen and font size together); placed things don't change |
