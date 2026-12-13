@@ -35,7 +35,8 @@
     "build": "ray build",
     "dev": "ray develop",
     "fix-lint": "ray lint --fix",
-    "lint": "ray lint"
+    "lint": "ray lint",
+    "test": "node --test test/preview.test.mjs"
   },
   "dependencies": {
     "@raycast/api": "^1.103.0",

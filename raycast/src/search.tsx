@@ -15,6 +15,7 @@ import {
 import { useCachedPromise } from "@raycast/utils";
 import { useMemo, useState } from "react";
 import { expandHome, type Item, loadLibrary } from "./library";
+import { previewURL } from "./preview";
 import { applyToken, match, Match, parseQuery, suggest } from "./query";
 import { describeSpan } from "./when";
 
@@ -235,11 +236,9 @@ function ItemRow(props: {
 }
 
 function ItemDetail({ item }: { item: Item }) {
-  // Spaces and parentheses would end the Markdown link early.
-  const src = encodeURI(`file://${item.path}`).replace(/\(/g, "%28").replace(/\)/g, "%29");
   return (
     <List.Item.Detail
-      markdown={`![](${src})`}
+      markdown={`![](${previewURL(item.path)})`}
       metadata={
         <List.Item.Detail.Metadata>
           {item.note && <List.Item.Detail.Metadata.Label title="Note" text={item.note} />}
