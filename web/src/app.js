@@ -2242,3 +2242,4 @@ document.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
 document.fonts?.load(font(FONT_SIZE)).then(onFontsLoaded);
 resize();
 reset();
+bridge({ type: 'ready' });

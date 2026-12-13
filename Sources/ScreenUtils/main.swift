@@ -98,6 +98,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var captureScale: CGFloat = 1
     private var updaterController: SPUStandardUpdaterController?
     private var installUpdate: (() -> Void)?
+    private var waitingForOverlay: [(AppDelegate) -> Void]? = []
+
+    // The window exists before WebKit has loaded the note and drawing handlers.
+    func whenOverlayReady(_ action: @escaping (AppDelegate) -> Void) {
+        if waitingForOverlay != nil { waitingForOverlay?.append(action) }
+        else { action(self) }
+    }
+
+    func overlayDidLoad() {
+        let pending = waitingForOverlay
+        waitingForOverlay = nil
+        pending?.forEach { $0(self) }
+        installUpdateIfIdle()
+    }
 
     // screenutils://draw and screenutils://capture do what the shortcuts do.
     // screenutils://edit?file=<path> opens the note bar for an image in the
@@ -112,28 +126,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string: string) else { return }
-        // Before the window exists (the URL launched the app), wait for it.
-        guard window != nil else {
-            DispatchQueue.main.async { [weak self] in self?.handleURL(event, reply: reply) }
-            return
-        }
         switch url.host {
-        case "draw": toggle()
-        case "capture": capture()
+        case "draw": whenOverlayReady { $0.toggle() }
+        case "capture": whenOverlayReady { $0.capture() }
         case "edit", "forget":
             let file = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "file" })?.value
             guard let file else { return }
             let image = URL(fileURLWithPath: file)
             if url.host == "forget" { Library.shared.forgetMissing(image) }
-            else { edit(image) }
+            else { whenOverlayReady { $0.edit(image) } }
         default: NSLog("ScreenUtils: unknown URL \(string)")
         }
     }
 
     // Opening the app again (Spotlight, Raycast, Finder) toggles drawing.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        toggle()
+        whenOverlayReady { $0.toggle() }
         return false
     }
 
@@ -178,26 +187,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock: @escaping () -> Void) -> Bool {
         NSLog("ScreenUtils: downloaded update \(item.displayVersionString)")
-        installUpdate = immediateInstallationBlock
-        installUpdateIfIdle()
+        scheduleUpdate(immediateInstallationBlock)
         return true
     }
 
+    func scheduleUpdate(_ install: @escaping () -> Void) {
+        installUpdate = install
+        installUpdateIfIdle()
+    }
+
     private func installUpdateIfIdle() {
-        guard !isShown, let install = installUpdate else { return }
+        guard let install = installUpdate, waitingForOverlay == nil, !isShown,
+              window?.isVisible != true, !takingScreenshot else { return }
         installUpdate = nil
-        // Let a board or still that is being written finish first.
-        historyQueue.async { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                guard !self.isShown else {
-                    self.installUpdate = install
-                    return
-                }
-                NSLog("ScreenUtils: installing update and relaunching")
-                install()
-            }
+        // Another save can start between the last write finishing and the
+        // main queue running the notification. Recheck both conditions.
+        let writes = Library.shared.pendingWrites
+        if writes.wait(timeout: .now()) == .timedOut {
+            writes.notify(queue: .main) { [weak self] in self?.scheduleUpdate(install) }
+            return
         }
+        NSLog("ScreenUtils: installing update and relaunching")
+        install()
     }
 
     // Sparkle asks background apps to opt in to quiet reminders for updates it
@@ -354,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let url = historyURL
         let dir = shotsURL
         let keep = Set(shots + [sessionShot])
-        historyQueue.async {
+        historyQueue.async(group: Library.shared.pendingWrites) {
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data(json.utf8).write(to: url, options: .atomic)
@@ -440,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
+        case "ready": overlayDidLoad()
         case "exit": hide()
         case "editing": window.isEditingText = body["value"] as? Bool ?? false
         case "history":
@@ -566,7 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func saveSessionShot() {
         guard sessionShotWanted, !sessionShotSaved, let image = snapshot, let url = shotURL(sessionShot) else { return }
         sessionShotSaved = true
-        historyQueue.async {
+        historyQueue.async(group: Library.shared.pendingWrites) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let quality = [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary
             guard let file = CGImageDestinationCreateWithURL(url as CFURL, "public.heic" as CFString, 1, nil) else {
@@ -667,6 +679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         captureScreen(screen) { [weak self] image in
             guard let self else { return }
             self.takingScreenshot = false
+            defer { self.installUpdateIfIdle() }
             // ⌥G may have opened the drawing layer in the meantime.
             guard let image, !self.isShown else { return }
             self.showCapture(image, on: screen)
@@ -719,6 +732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.takingScreenshot = false
+                defer { self.installUpdateIfIdle() }
                 guard let image, !self.isShown else { return }
                 // Shown at the screen's own scale, or smaller if it wouldn't fit.
                 let scale = max(screen.backingScaleFactor,
@@ -788,12 +802,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if kind != "drawing" { beginNote() }
         let id = noteID
         webView.callAsyncJavaScript(
-            "return window.SD ? SD.openNote(kind, suggestions, prefill) : null;",
+            "return SD.openNote(kind, suggestions, prefill);",
             arguments: ["kind": kind, "suggestions": Library.shared.suggestions(), "prefill": prefill],
             in: nil, in: .page) { [weak self] result in
             guard let self, self.noteID == id else { return }
-            if case .failure(let error) = result { NSLog("ScreenUtils: could not open the note: \(error)") }
-            then(try? result.get())
+            switch result {
+            case .success(let value): then(value)
+            case .failure(let error):
+                NSLog("ScreenUtils: could not open the note: \(error)")
+                self.endNote()
+                if self.captureOnly { self.hide() }
+            }
         }
     }
 
@@ -868,8 +887,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
             DispatchQueue.main.async {
                 switch hotKey.id {
-                case 1: delegate.toggle()
-                case 2: delegate.capture()
+                case 1: delegate.whenOverlayReady { $0.toggle() }
+                case 2: delegate.whenOverlayReady { $0.capture() }
                 default: break
                 }
             }

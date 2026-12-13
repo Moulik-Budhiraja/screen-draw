@@ -13,6 +13,7 @@ final class Library {
     static let shared = Library()
     static let indexName = ".screenutils.json"
 
+    let pendingWrites = DispatchGroup()
     private let queue = DispatchQueue(label: "dev.moulik.screenutils.library", qos: .userInitiated)
 
     var root: URL {
@@ -125,7 +126,7 @@ final class Library {
     // index so searches find it.
     func save(_ image: CGImage, kind: String, note: String, folder: String?, tags: [String]) {
         let date = Date()
-        queue.async { [self] in
+        queue.async(group: pendingWrites) { [self] in
             let folder = resolveFolder(folder)
             let tags = resolveTags(tags)
             let dir = folder.map { root.appendingPathComponent($0, isDirectory: true) } ?? root
@@ -165,7 +166,7 @@ final class Library {
 
     // `text` is stored even when empty, so an image is only read once.
     private func storeText(_ text: String, for path: String) {
-        queue.async { [self] in
+        queue.async(group: pendingWrites) { [self] in
             // Unless the extension has moved or deleted it since.
             guard FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) else { return }
             updateItem(path) { $0["text"] = text }
@@ -213,7 +214,7 @@ final class Library {
     // library in Finder, or saved before the app quit mid-read. One at a time,
     // in the background.
     func readMissingText() {
-        queue.async { [self] in
+        queue.async(group: pendingWrites) { [self] in
             guard !readingText else { return }
             let items = readItems()
             let missing = imagePaths().filter { items[$0]?["text"] == nil }
@@ -227,7 +228,7 @@ final class Library {
                           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
                     storeText(recognizeText(in: image), for: path)
                 }
-                queue.async { [self] in readingText = false }
+                queue.async(group: pendingWrites) { [self] in readingText = false }
             }
         }
     }
@@ -254,7 +255,7 @@ final class Library {
     // Raycast moved the image to Trash. Serialize cleanup with saves and OCR,
     // and leave a restored or replaced image alone.
     func forgetMissing(_ file: URL) {
-        queue.async { [self] in
+        queue.async(group: pendingWrites) { [self] in
             guard let path = relativePath(for: file),
                   !FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) else { return }
             var items = readItems()
@@ -273,7 +274,7 @@ final class Library {
 
     // Changes an image's note, tags and folder. A new folder moves the file.
     func update(_ path: String, note: String, folder typedFolder: String?, tags typedTags: [String]) {
-        queue.async { [self] in
+        queue.async(group: pendingWrites) { [self] in
             let folder = resolveFolder(typedFolder)
             let tags = resolveTags(typedTags)
             let old = root.appendingPathComponent(path)
