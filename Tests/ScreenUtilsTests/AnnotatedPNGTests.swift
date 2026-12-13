@@ -1,7 +1,7 @@
 import XCTest
 import CoreGraphics
 import ImageIO
-@testable import ScreenDraw
+@testable import ScreenUtils
 
 final class AnnotatedPNGTests: XCTestCase {
     private func bitmap(_ width: Int, _ height: Int) throws -> CGContext {

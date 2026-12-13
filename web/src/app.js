@@ -1,6 +1,7 @@
 import rough from 'roughjs';
 import * as G from './geometry.js';
 import { drawElement, font, LINE_HEIGHT, measureWidth, wrapText } from './render.js';
+import { createNoteBar } from './note.js';
 
 // ---------------------------------------------------------------------------
 // Config
@@ -391,6 +392,23 @@ function render() {
   drawSizeHint();
 }
 
+// The drawing alone (no selection, transparent elsewhere) at the screen's
+// pixel size, as a PNG data URL, for saving it with ⌥⇧S.
+function exportDrawing() {
+  if (S.editing) commitText();
+  if (S.multi) finishMulti();
+  syncBoundTexts();
+  const dpr = window.devicePixelRatio || 1;
+  const out = document.createElement('canvas');
+  out.width = canvas.width;
+  out.height = canvas.height;
+  const c = out.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const renderer = rough.canvas(out);
+  for (const el of S.elements) drawTopLevel(c, renderer, el, null);
+  return out.toDataURL('image/png');
+}
+
 // Brief preview next to the cursor while scrolling: a line at the new stroke
 // width and "Aa" at the new font size.
 function drawSizeHint() {
@@ -423,6 +441,7 @@ function drawSizeHint() {
 
 function onWheel(e) {
   e.preventDefault();
+  if (note.isOpen) return;
   if (e.ctrlKey) return; // pinch gesture
   const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
   S.wheelAcc += e.deltaY * px;
@@ -1902,6 +1921,7 @@ const escTap = () => {
 const FKEYS = { F1: 1, F2: 2, F3: 3, F4: 4, F5: 5 };
 
 function onKeyDown(e) {
+  if (note.isOpen) return;
   if (S.editing) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -2143,16 +2163,60 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 // frame is on screen so the window never re-opens showing the old drawing.
 async function close() {
   saveBoard();
+  note.hide();
   reset();
   await nextFrame();
   await nextFrame();
+}
+
+// ⌥⇧S: a note for a screenshot (the page is empty under it) or for the
+// drawing (returned as a PNG for the app to put over its screen).
+const note = createNoteBar({
+  onSave({ note: text, folder, tags }) {
+    const kind = noteKind;
+    bridge({ type: 'note', action: 'save', note: text, folder, tags });
+    note.close({ saved: kind === 'drawing' });
+    bridge({ type: 'editing', value: false });
+    // Keep the version that was saved in the ↑ history too.
+    if (kind === 'drawing') saveBoard();
+    canvas.focus();
+  },
+  onCancel() {
+    bridge({ type: 'note', action: 'cancel' });
+    note.close();
+    bridge({ type: 'editing', value: false });
+    canvas.focus();
+  },
+});
+let noteKind = null;
+
+// kind: "screenshot", "drawing", or "edit" (an image already saved, with
+// `prefill` holding its note, folder and tags).
+function openNote(kind, suggestions = {}, prefill = null, shot) {
+  let png = null;
+  if (kind === 'drawing') {
+    // Only an explicit live capture (null) may use a different background.
+    if (shot !== null && (!shot || shot !== currentShot())) return null;
+    S.action = null;
+    S.selected.clear();
+    png = exportDrawing();
+    dirty();
+  } else reset();
+  noteKind = kind;
+  note.open({ kind, folders: suggestions.folders || [], tags: suggestions.tags || [], prefill });
+  bridge({ type: 'editing', value: true });
+  return png;
 }
 
 window.SD = {
   annotationCrop,
   reset,
   close,
+  openNote,
+  exportDrawing,
   show(shot) {
+    if (note.isOpen) bridge({ type: 'editing', value: false });
+    note.hide();
     reset();
     boards.shot = shot || null;
     window.focus();
@@ -2180,3 +2244,4 @@ document.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
 document.fonts?.load(font(FONT_SIZE)).then(onFontsLoaded);
 resize();
 reset();
+bridge({ type: 'ready' });
