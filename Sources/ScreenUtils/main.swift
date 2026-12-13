@@ -759,6 +759,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // ⌥⇧S while drawing: the drawing over the still it's on (or over the live
     // screen, taken now), saved with a note. Drawing carries on afterwards.
     private func captureDrawing() {
+        // A recalled board may still be decoding over the previous still.
+        // Live mode deliberately uses a new capture instead.
+        if showsSnapshot && (shownShot != (boardShot ?? sessionShot) || (shown == nil && isCapturing)) {
+            NSSound.beep()
+            return
+        }
         let id = beginNote()
         let still = showsSnapshot ? shown.map { (image: $0, scale: shownScale) } : nil
         let screen = window.screen ?? screenUnderMouse()
@@ -766,6 +772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         openNote(kind: "drawing") { [weak self] result in
             guard let self, self.noteID == id else { return }
             guard let dataURL = result as? String, let drawing = Self.image(fromDataURL: dataURL) else {
+                NSSound.beep()
                 NSLog("ScreenUtils: could not export the drawing")
                 return self.endNote()
             }
@@ -801,9 +808,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func openNote(kind: String, prefill: [String: Any] = [:], then: @escaping (Any?) -> Void) {
         if kind != "drawing" { beginNote() }
         let id = noteID
+        // Check again inside the page before exporting ink. A board change may
+        // still be in transit, or the original file may have been missing.
+        let shot: Any = showsSnapshot ? (shownShot as Any) : NSNull()
         webView.callAsyncJavaScript(
-            "return SD.openNote(kind, suggestions, prefill);",
-            arguments: ["kind": kind, "suggestions": Library.shared.suggestions(), "prefill": prefill],
+            "return SD.openNote(kind, suggestions, prefill, shot);",
+            arguments: ["kind": kind, "suggestions": Library.shared.suggestions(), "prefill": prefill, "shot": shot],
             in: nil, in: .page) { [weak self] result in
             guard let self, self.noteID == id else { return }
             switch result {

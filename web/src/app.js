@@ -2192,9 +2192,11 @@ let noteKind = null;
 
 // kind: "screenshot", "drawing", or "edit" (an image already saved, with
 // `prefill` holding its note, folder and tags).
-function openNote(kind, suggestions = {}, prefill = null) {
+function openNote(kind, suggestions = {}, prefill = null, shot) {
   let png = null;
   if (kind === 'drawing') {
+    // Only an explicit live capture (null) may use a different background.
+    if (shot !== null && (!shot || shot !== currentShot())) return null;
     S.action = null;
     S.selected.clear();
     png = exportDrawing();

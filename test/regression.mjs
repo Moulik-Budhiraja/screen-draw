@@ -230,6 +230,10 @@ try {
     SD.show('session');
     key('ArrowUp');
     const wrongStill = crop('session');
+    // Recalling a board can race the native still decoder. A missing file
+    // also leaves the session still in place. Neither should open a note.
+    const wrongNote = SD.openNote('drawing', {}, null, 'session');
+    const noteHidden = document.getElementById('note').hidden;
     const all = crop();
     SD.state.selected.add('box');
     key('c', { metaKey: true });
@@ -268,14 +272,14 @@ try {
     const origin = at(0, 0);
     const offscreen = at(610, 320);
     return {
-      empty, wrongStill, onlyRed, hasLabel, historyLength, pasted, offscreen,
+      empty, wrongStill, wrongNote, noteHidden, onlyRed, hasLabel, historyLength, pasted, offscreen,
       all: [all.x, all.y, allWidth], selected: [selected.x, selected.y, canvas.width, canvas.height],
       one: [one.x, one.y], origin: [origin.x, origin.y],
       edge: [edge.x, edge.y, image.width, image.height],
     };
   });
   assert.deepEqual(crops, {
-    empty: null, wrongStill: null, onlyRed: true, hasLabel: true, historyLength: 1,
+    empty: null, wrongStill: null, wrongNote: null, noteHidden: true, onlyRed: true, hasLabel: true, historyLength: 1,
     pasted: ['rectangle', 'text'], offscreen: null,
     all: [240, 80, 770], selected: [240, 80, 520, 480], one: [120, 40],
     origin: [0, 0], edge: [860, 460, 340, 340],
@@ -293,17 +297,17 @@ try {
   await page.mouse.move(330, 250);
   await page.mouse.up();
   assert.ok(await page.evaluate(() => SD.annotationCrop('held@1x', 1280, 800, 1)?.png));
-  assert.ok(await page.evaluate(() => SD.openNote('drawing').startsWith('data:image/png')));
+  assert.ok(await page.evaluate(() => SD.openNote('drawing', {}, null, 'held@1x').startsWith('data:image/png')));
   // Reopen immediately while the previous save confirmation is visible.
   await page.keyboard.press('Enter');
   assert.ok(await page.locator('.note-toast').isVisible());
-  await page.evaluate(() => SD.openNote('drawing'));
+  await page.evaluate(() => SD.openNote('drawing', {}, null, 'held@1x'));
   assert.ok(await page.locator('.note-edit').isVisible());
   assert.ok(await page.locator('.note-scrim').isVisible());
   await page.keyboard.press('Escape');
   assert.ok(await page.evaluate(() => SD.annotationCrop('held@1x', 1280, 800, 1)?.png));
+  assert.ok(await page.evaluate(() => SD.openNote('drawing', {}, null, null).startsWith('data:image/png')));
   await page.evaluate(async () => {
-    SD.openNote('drawing');
     await SD.close();
     SD.show('next');
   });
