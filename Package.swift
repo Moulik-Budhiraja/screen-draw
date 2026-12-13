@@ -21,5 +21,6 @@ let package = Package(
                 .linkedFramework("WebKit"),
             ]
         ),
+        .testTarget(name: "ScreenUtilsTests", dependencies: ["ScreenUtils"]),
     ]
 )

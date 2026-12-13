@@ -4,12 +4,11 @@ import Vision
 // The screenshot library: PNGs in folders under one root (~/Pictures/Screen
 // Utils by default, or `defaults write dev.moulik.screendraw libraryPath …`),
 // plus `.screenutils.json` at the root with each file's note, tags and the
-// text read off it. The Raycast extension reads and edits the same files.
+// text read off it. Raycast reads the index. Only the app writes it.
 //
 // Folders are the root's subfolders, so one made in Finder shows up too. The
 // index is keyed by path relative to the root. Every change reads the index
-// fresh and writes it back atomically, so the app and the extension can both
-// edit it. Keys this app doesn't know are kept.
+// on the library queue and writes it back atomically.
 final class Library {
     static let shared = Library()
     static let indexName = ".screenutils.json"
@@ -242,14 +241,31 @@ final class Library {
         let tags: [String]
     }
 
-    // The library's record of an image file, if the file is in the library.
-    func entry(forFile file: URL) -> Entry? {
+    private func relativePath(for file: URL) -> String? {
         let rootPath = root.resolvingSymlinksInPath().path + "/"
         let filePath = file.standardizedFileURL.resolvingSymlinksInPath().path
-        guard filePath.hasPrefix(rootPath), FileManager.default.fileExists(atPath: filePath) else { return nil }
+        guard filePath.hasPrefix(rootPath) else { return nil }
         let path = String(filePath.dropFirst(rootPath.count))
         let parts = path.split(separator: "/").map(String.init)
         guard (1...2).contains(parts.count), !parts.contains(where: { $0.hasPrefix(".") }) else { return nil }
+        return path
+    }
+
+    // Raycast moved the image to Trash. Serialize cleanup with saves and OCR,
+    // and leave a restored or replaced image alone.
+    func forgetMissing(_ file: URL) {
+        queue.async { [self] in
+            guard let path = relativePath(for: file),
+                  !FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) else { return }
+            var items = readItems()
+            guard items.removeValue(forKey: path) != nil else { return }
+            do { try writeItems(items) } catch { NSLog("ScreenUtils: could not update the library: \(error)") }
+        }
+    }
+
+    func entry(forFile file: URL) -> Entry? {
+        guard let path = relativePath(for: file), FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
         let item = readItems()[path] ?? [:]
         return Entry(path: path, note: item["note"] as? String ?? "",
                      folder: parts.count == 2 ? parts[0] : nil, tags: item["tags"] as? [String] ?? [])
@@ -261,6 +277,7 @@ final class Library {
             let folder = resolveFolder(typedFolder)
             let tags = resolveTags(typedTags)
             let old = root.appendingPathComponent(path)
+            guard FileManager.default.fileExists(atPath: old.path) else { return }
             let created = try? old.resourceValues(forKeys: [.creationDateKey]).creationDate
             let parts = path.split(separator: "/").map(String.init)
             var newPath = path

@@ -5,7 +5,7 @@ It used to be ScreenDraw.
 
 | Shortcut | What it does |
 | --- | --- |
-| **⌥G** | Draw on the screen under your mouse, in Excalidraw's style (rough.js strokes, Excalifont text). **Esc Esc** (double-tap) clears it and drops you back where you were |
+| **⌥G** | Draw on the screen under your mouse, in Excalidraw's style (rough.js strokes, Excalifont text). **⌘⇧C** copies the annotated crop. **Esc Esc** (double-tap) clears it and drops you back where you were |
 | **⌥⇧S** | Screenshot. It stays over the screen with a note bar at the bottom: type a note, `@folder` to file it, `#tag` to tag it. **Enter** saves, **Esc** drops it, **⌥G** draws on it first. While drawing, ⌥⇧S saves the drawing over its screen the same way |
 | **⌥⇧D** | Search screenshots. This is the Raycast extension's hotkey (see [Raycast](#raycast)) |
 
@@ -73,6 +73,7 @@ off. Time phrases filter by when it was taken, and the list says what they were 
 | ⌘↑ / ⌘↓ | Bring forward / send backward (add ⇧ or ⌥ for front / back) |
 | ⌘Z / ⌘⇧Z | Undo / redo |
 | ⌘C / ⌘V / ⌘X / ⌘D | Copy / paste at cursor / cut / duplicate |
+| ⌘⇧C | Copy a PNG of the selection and the screen around it, then return to your previous app. With nothing selected, it includes all marks. It uses the board’s original still even in live mode. If the still is missing or there’s nothing to copy, Screen Utils beeps and stays open. |
 | ⌘A | Select all |
 | Delete | Delete selection |
 | Scroll | Size of the next things you place (stroke, pen and font size together); placed things don't change |

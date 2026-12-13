@@ -293,8 +293,7 @@ export function createNoteBar({ onSave, onCancel }) {
       return state.open;
     },
     open({ folders = [], tags = [], kind = 'screenshot', prefill = null } = {}) {
-      clearTimeout(state.toastTimer);
-      toast.hidden = true;
+      this.hide();
       state.open = true;
       state.folders = folders;
       state.tags = tags;
@@ -319,6 +318,9 @@ export function createNoteBar({ onSave, onCancel }) {
       } else this.hide();
     },
     hide() {
+      state.open = false;
+      edit.blur();
+      list.hidden = true;
       clearTimeout(state.toastTimer);
       root.hidden = true;
       toast.hidden = true;

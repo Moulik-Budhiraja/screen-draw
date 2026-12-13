@@ -22,6 +22,7 @@ import WebKit
 // making the app you were in inactive, so closing it drops you right back.
 final class OverlayPanel: NSPanel {
     var isEditingText = false
+    var copyAnnotations: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -31,6 +32,10 @@ final class OverlayPanel: NSPanel {
     // text editing the web page handles ⌘ shortcuts (undo, copy shapes, …).
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "c" {
+            if !event.isARepeat { copyAnnotations?() }
+            return true
+        }
         // There's no menu bar, so ⌘Q (while drawing) is the way to quit.
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "q" {
             NSApp.terminate(nil)
@@ -69,8 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // The still behind the board on screen: this session's, or a recalled
     // board's own (`boardShot`), with its pixels per point.
     private var shown: CGImage?
-    private var shownScale: CGFloat = 1
+    private var shownShot = ""
+    private var shownScale: CGFloat {
+        captureOnly ? captureScale : CGFloat(Int(shownShot.suffix(2).prefix(1)) ?? 1)
+    }
     private var boardShot: String?
+    private var pendingCopy: UUID?
     private var showsSnapshot = true
     private var isCapturing = false
     private var showCount = 0
@@ -111,10 +120,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         switch url.host {
         case "draw": toggle()
         case "capture": capture()
-        case "edit":
+        case "edit", "forget":
             let file = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "file" })?.value
-            if let file { edit(URL(fileURLWithPath: file)) }
+            guard let file else { return }
+            let image = URL(fileURLWithPath: file)
+            if url.host == "forget" { Library.shared.forgetMissing(image) }
+            else { edit(image) }
         default: NSLog("ScreenUtils: unknown URL \(string)")
         }
     }
@@ -266,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func createWindow() {
         let frame = NSScreen.main?.frame ?? .zero
         window = OverlayPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.copyAnnotations = { [weak self] in self?.copyAnnotations() }
         window.isFloatingPanel = true
         window.hidesOnDeactivate = false
         window.becomesKeyOnlyIfNeeded = false
@@ -384,6 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 requestScreenAccess()
             }
         }
+        shownShot = sessionShot
         webView.evaluateJavaScript("window.SD && SD.show('\(sessionShot)')") { [weak self] _, _ in
             guard let self, self.isShown else { return }
             self.window.makeKeyAndOrderFront(nil)
@@ -401,6 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         captureOnly = false
         editPath = nil
         endNote()
+        pendingCopy = nil
         window.isEditingText = false
         window.ignoresMouseEvents = true
         let finish = { [weak self] in
@@ -442,6 +457,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    // MARK: Copy annotated still (⌘⇧C)
+
+    private func copyAnnotations() {
+        guard isShown, !noteOpen, !captureOnly, pendingCopy == nil else { return }
+        // The previous still can remain on screen while a history entry loads.
+        // The page also checks the ID, since a missing file displays the session
+        // still as a fallback that doesn't belong to the recalled drawing.
+        guard let still = shown, shownShot == (boardShot ?? sessionShot) else {
+            NSSound.beep()
+            return
+        }
+        let request = UUID()
+        pendingCopy = request
+        webView.callAsyncJavaScript("return SD.annotationCrop(shot, width, height, scale);",
+            arguments: ["shot": shownShot, "width": still.width, "height": still.height, "scale": shownScale],
+            in: nil, in: .page) { [weak self] result in
+            guard let self, self.pendingCopy == request else { return }
+            guard let layer = try? result.get() as? [String: Any],
+                  let x = layer["x"] as? Int, let y = layer["y"] as? Int,
+                  let png = layer["png"] as? String else {
+                self.pendingCopy = nil
+                NSSound.beep()
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let data = annotatedPNG(still: still, x: x, y: y, ink: png)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.pendingCopy == request else { return }
+                    self.pendingCopy = nil
+                    guard let data else { NSSound.beep(); return }
+                    let clipboard = NSPasteboard.general
+                    clipboard.clearContents()
+                    guard clipboard.setData(data, forType: .png) else { NSSound.beep(); return }
+                    self.hide()
+                }
+            }
+        }
+    }
+
     // MARK: Frozen background (Tab)
 
     private func clearSnapshot() {
@@ -451,6 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         sessionShotWanted = false
         sessionShotSaved = false
         shown = nil
+        shownShot = ""
         boardShot = nil
         showsSnapshot = true
         isCapturing = false
@@ -474,13 +529,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func showSessionShot() {
         shown = snapshot
-        shownScale = CGFloat(Int(sessionShot.suffix(2).prefix(1)) ?? 1)
+        shownShot = sessionShot
         updateFrozenView()
     }
 
     // A recalled board shows the still it was drawn on. A board without one
     // (or a new board) shows this session's.
     private func showBoardShot(_ id: String?) {
+        pendingCopy = nil
         boardShot = id == sessionShot ? nil : id
         guard let id = boardShot, let url = shotURL(id) else {
             boardShot = nil
@@ -500,7 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     return
                 }
                 self.shown = image
-                self.shownScale = CGFloat(Int(id.suffix(2).prefix(1)) ?? 1)
+                self.shownShot = id
                 self.updateFrozenView()
             }
         }
@@ -599,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var takingScreenshot = false
 
     @objc func capture() {
-        guard !noteOpen, !takingScreenshot else { return }
+        guard !noteOpen, pendingCopy == nil, !takingScreenshot else { return }
         if isShown { return captureDrawing() }
         guard #available(macOS 14.0, *) else {
             NSLog("ScreenUtils: screenshots need macOS 14")
@@ -632,7 +688,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         captureScale = scale
         snapshot = image
         shown = image
-        shownScale = captureScale
         updateFrozenView()
         openNote(kind: kind, prefill: prefill) { [weak self] _ in
             guard let self, self.captureOnly else { return }
@@ -683,6 +738,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         captureOnly = false
         endNote()
         sessionShot = "\(UUID().uuidString)@\(max(1, Int(captureScale)))x"
+        shownShot = sessionShot
         webView.evaluateJavaScript("window.SD && SD.show('\(sessionShot)')")
     }
 

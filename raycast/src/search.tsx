@@ -14,7 +14,7 @@ import {
 } from "@raycast/api";
 import { useCachedPromise } from "@raycast/utils";
 import { useMemo, useState } from "react";
-import { expandHome, forgetItem, type Item, type Library, loadLibrary } from "./library";
+import { expandHome, type Item, loadLibrary } from "./library";
 import { applyToken, match, Match, parseQuery, suggest } from "./query";
 import { describeSpan } from "./when";
 
@@ -120,7 +120,6 @@ export default function Command() {
             <ItemRow
               key={item.path}
               item={item}
-              lib={lib!}
               showingDetail={showingDetail}
               toggleDetail={() => setShowingDetail((v) => !v)}
               filterFolder={(folder) => setSearchText(applyToken("", "@", folder))}
@@ -148,20 +147,19 @@ export default function Command() {
 
 function ItemRow(props: {
   item: Item;
-  lib: Library;
   showingDetail: boolean;
   toggleDetail: () => void;
   filterFolder: (folder: string) => void;
   reload: () => void;
 }) {
-  const { item, lib, showingDetail } = props;
+  const { item, showingDetail } = props;
   const title = item.note || item.name.replace(/\.[^.]+$/, "");
   const subtitle = [item.folder ? `@${item.folder}` : "", ...item.tags.map((t) => `#${t}`)].filter(Boolean).join("  ");
 
   const remove = async () => {
     try {
       await trash(item.path);
-      await forgetItem(lib, item);
+      await open(`screenutils://forget?file=${encodeURIComponent(item.path)}`).catch(console.error);
       await showToast({ style: Toast.Style.Success, title: "Moved to Trash" });
     } catch (error) {
       await showToast({ style: Toast.Style.Failure, title: "Could not delete", message: String(error) });

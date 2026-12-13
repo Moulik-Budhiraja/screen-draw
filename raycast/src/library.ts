@@ -2,8 +2,7 @@
 // `.screenutils.json` at the root with each image's note, tags and the text
 // read off it (written by the app, Sources/ScreenUtils/Library.swift).
 // Folders are the root's subfolders, so one made in Finder counts too, and
-// images without an entry still show up. Every change reads the index fresh
-// and replaces it in one rename, since the app writes it too.
+// images without an entry still show up. Only the app writes the index.
 
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -54,19 +53,6 @@ async function readIndex(root: string): Promise<Index> {
   } catch {
     return {};
   }
-}
-
-async function writeIndex(root: string, items: Index) {
-  const file = path.join(root, INDEX_NAME);
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify({ version: 1, items }, null, 2));
-  await fs.rename(tmp, file);
-}
-
-async function updateIndex(root: string, change: (items: Index) => void) {
-  const items = await readIndex(root);
-  change(items);
-  await writeIndex(root, items);
 }
 
 async function listDir(dir: string) {
@@ -132,11 +118,4 @@ export async function loadLibrary(root: string): Promise<Library> {
   folders.sort((a, b) => (folderLast.get(b) ?? 0) - (folderLast.get(a) ?? 0) || a.localeCompare(b));
   const tags = [...tagUse.values()].sort((a, b) => b.count - a.count || b.last - a.last).map((t) => t.name);
   return { root, items, folders, tags };
-}
-
-// After the file itself is gone (moved to the Trash).
-export async function forgetItem(lib: Library, item: Item) {
-  await updateIndex(lib.root, (items) => {
-    delete items[item.rel];
-  });
 }
