@@ -209,7 +209,79 @@ try {
   assert.equal(fontReload.widthAfterLoad, fontReload.widthFresh, 'text width must update when subset font loads');
   assert.equal(fontReload.diffs, 0, 'rendered pixels after subset load must match a fresh redraw');
 
-  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation).');
+  // A 2x history still on a 1x display. Keep a second mark in the padding
+  // to distinguish exporting a selection from cropping the visible canvas.
+  const crops = await page.evaluate(async () => {
+    SD.show('session');
+    const key = (key, opts = {}) => window.dispatchEvent(new KeyboardEvent('keydown', { key, ...opts }));
+    const crop = (shot = 'old', scale = 2) => SD.annotationCrop(shot, 600 * scale, 400 * scale, scale);
+    const empty = crop('session');
+    const box = {
+      id: 'box', type: 'rectangle', x: 200, y: 120, width: 100, height: 80,
+      strokeColor: '#ff0000', strokeWidth: 2, strokeStyle: 'solid', seed: 42, boundTextId: 'label',
+    };
+    const label = { ...box, id: 'label', type: 'text', containerId: 'box', boundTextId: null, text: 'Test', fontSize: 20 };
+    const other = { ...box, id: 'other', boundTextId: null, x: 325, y: 150, strokeColor: '#00ff00' };
+    SD.show('old');
+    SD.state.elements.push(box, label, other);
+    window.dispatchEvent(new Event('resize'));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await SD.close();
+    SD.show('session');
+    key('ArrowUp');
+    const wrongStill = crop('session');
+    const all = crop();
+    SD.state.selected.add('box');
+    key('c', { metaKey: true });
+    const selected = crop();
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + all.png;
+    await image.decode();
+    const allWidth = image.width;
+    image.src = 'data:image/png;base64,' + selected.png;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    let onlyRed = true;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] && (pixels[i + 1] || pixels[i + 2])) onlyRed = false;
+    }
+    const hasLabel = ctx.getImageData(200, 205, 120, 70).data.some(Boolean);
+    const one = crop('old', 1);
+    await SD.close();
+    const historyLength = SD.boards.list.length;
+    SD.show('new');
+    key('v', { metaKey: true });
+    const pasted = SD.state.elements.map((el) => el.type);
+    SD.state.selected.clear();
+    const at = (x, y) => {
+      SD.state.elements = [{ ...other, x, y, angle: Math.PI / 2 }];
+      return crop('new');
+    };
+    const edge = at(500, 320);
+    image.src = 'data:image/png;base64,' + edge.png;
+    await image.decode();
+    const origin = at(0, 0);
+    const offscreen = at(610, 320);
+    return {
+      empty, wrongStill, onlyRed, hasLabel, historyLength, pasted, offscreen,
+      all: [all.x, all.y, allWidth], selected: [selected.x, selected.y, canvas.width, canvas.height],
+      one: [one.x, one.y], origin: [origin.x, origin.y],
+      edge: [edge.x, edge.y, image.width, image.height],
+    };
+  });
+  assert.deepEqual(crops, {
+    empty: null, wrongStill: null, onlyRed: true, hasLabel: true, historyLength: 1,
+    pasted: ['rectangle', 'text'], offscreen: null,
+    all: [240, 80, 770], selected: [240, 80, 520, 480], one: [120, 40],
+    origin: [0, 0], edge: [860, 460, 340, 340],
+  });
+
+  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation + annotated crops).');
 } finally {
   await cleanup();
   server.close();
