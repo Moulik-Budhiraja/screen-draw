@@ -23,9 +23,19 @@ import WebKit
 final class OverlayPanel: NSPanel {
     var isEditingText = false
     var copyAnnotations: (() -> Void)?
+    var pointerDown: ((_ fromTablet: Bool) -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        // WebKit can report a tablet tip as a mouse. Queue the source before
+        // forwarding the press, including the first mouse click after a pen.
+        if event.type == .leftMouseDown {
+            pointerDown?(event.subtype == .tabletPoint)
+        }
+        super.sendEvent(event)
+    }
 
     // There is no active menu bar for a non-activating panel, so route the
     // standard editing shortcuts to the focused text box ourselves. Outside of
@@ -313,6 +323,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             source: "window.__SD_HISTORY = \(loadHistoryJSON());",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
+        window.pointerDown = { [weak self] fromTablet in
+            self?.webView.evaluateJavaScript("window.SD && (SD.tabletInput = \(fromTablet))")
+        }
         webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = .clear
         webView.autoresizingMask = [.width, .height]

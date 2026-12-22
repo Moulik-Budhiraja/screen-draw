@@ -64,7 +64,7 @@ off. Time phrases filter by when it was taken, and the list says what they were 
 | A / W | Arrow / line (drag, or click-click-click then Enter) |
 | T | Text |
 | E | Eraser |
-| Double-click | Text box anywhere; near a shape's center it labels the shape and moves with it |
+| Double-click (mouse or trackpad) | Text box anywhere; near a shape's center it labels the shape and moves with it. With a tablet, press T and tap to add text |
 | 1–5 | Stroke: red, blue, green, black, white |
 | F1–F5 | Fill (a tint of that color); F6 clears. Shift+1–5 / Shift+6 do the same if your F-keys are media keys |
 | X | Toggle solid / dotted |
