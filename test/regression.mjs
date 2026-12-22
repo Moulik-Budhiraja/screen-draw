@@ -314,7 +314,46 @@ try {
   await page.keyboard.press('c');
   assert.equal(await page.evaluate(() => SD.state.tool), 'ellipse');
 
-  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation + annotated crops).');
+  // A pen can have mouse-like pressure and still generate a plain dblclick.
+  await page.evaluate(() => {
+    SD.reset();
+    const canvas = document.getElementById('canvas');
+    const point = { bubbles: true, clientX: 120, clientY: 140 };
+    for (let i = 0; i < 2; i++) {
+      for (const type of ['pointerdown', 'pointerup']) {
+        canvas.dispatchEvent(new PointerEvent(type, {
+          ...point, pointerId: 7, pointerType: 'pen', pressure: 0.5, button: 0,
+        }));
+      }
+    }
+    canvas.dispatchEvent(new MouseEvent('dblclick', point));
+  });
+  const marks = () => page.evaluate(() => SD.state.elements.map(el => el.type));
+  assert.deepEqual(await marks(), ['freedraw', 'freedraw']);
+  await page.keyboard.press('Meta+z');
+  assert.deepEqual(await marks(), ['freedraw']);
+
+  // macOS can identify a tablet even when WebKit reports a mouse.
+  await page.evaluate(() => { SD.tabletInput = true; });
+  await page.mouse.dblclick(200, 200);
+  assert.deepEqual(await marks(), ['freedraw', 'freedraw', 'freedraw']);
+  await page.evaluate(() => { SD.tabletInput = false; });
+  await page.mouse.dblclick(300, 300);
+  assert.deepEqual(await marks(), ['freedraw', 'freedraw', 'freedraw', 'text']);
+  assert.ok(await page.locator('textarea.text-editor').isVisible());
+
+  await page.evaluate(() => { SD.reset(); SD.tabletInput = true; });
+  await page.keyboard.press('w');
+  await page.mouse.click(300, 200);
+  await page.mouse.dblclick(500, 300);
+  assert.deepEqual(await marks(), ['line']);
+  assert.equal(await page.evaluate(() => SD.state.multi), null);
+  await page.keyboard.press('t');
+  await page.mouse.click(600, 400);
+  await page.keyboard.type('pen');
+  assert.equal(await page.locator('textarea.text-editor').inputValue(), 'pen');
+
+  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation + annotated crops + tablet gestures).');
 } finally {
   await cleanup();
   server.close();

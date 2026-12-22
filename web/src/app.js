@@ -1044,9 +1044,12 @@ const setTool = (tool) => {
 // ---------------------------------------------------------------------------
 
 const pt = (e) => [e.clientX, e.clientY];
+// dblclick is a MouseEvent, so remember the input that started the stroke.
+let tabletDown = false;
 
 function onPointerDown(e) {
   if (e.button !== 0) return;
+  tabletDown = e.pointerType === 'pen' || window.SD.tabletInput;
   const p = pt(e);
   S.pointer = p;
   if (S.editing) {
@@ -1065,6 +1068,8 @@ function onPointerDown(e) {
     case 'arrow': return startLinear(p);
     case 'freedraw': return startFreedraw(p, e);
     case 'text':
+      // Otherwise the following mouse-down focuses the canvas over the editor.
+      e.preventDefault();
       S.action = { type: 'noop' };
       return openTextAt(p, { fromTextTool: true });
     case 'eraser': return startErase(p);
@@ -1143,7 +1148,7 @@ function onPointerUp(e) {
     case 'freedraw': {
       a.el.finished = true;
       const [x0, y0, x1, y1] = G.boundsOfPoints(a.el.points);
-      if (x1 - x0 < 3 && y1 - y0 < 3) {
+      if (!tabletDown && x1 - x0 < 3 && y1 - y0 < 3) {
         // Hold off committing a dot: it may be the first half of a double-click.
         const id = a.el.id;
         const timer = setTimeout(() => {
@@ -1174,7 +1179,13 @@ function onPointerUp(e) {
 }
 
 function onDoubleClick(e) {
-  const p = pt(e);
+  // A double-click can also finish a multi-point line with either device.
+  if (S.multi && dedupe(byId(S.multi).points.slice(0, -1)).length >= 2) {
+    finishMulti();
+    return;
+  }
+  if (tabletDown) return;
+
   // Throw away the dots the two clicks left behind in pen mode.
   if (S.pendingDots.length) {
     const ids = S.pendingDots.map((d) => d.id);
@@ -1183,18 +1194,12 @@ function onDoubleClick(e) {
     deleteIds(ids);
   }
   if (S.multi) {
-    const el = byId(S.multi);
-    const unique = dedupe(el.points.slice(0, -1));
-    if (unique.length >= 2) {
-      finishMulti();
-      return;
-    }
-    deleteIds([el.id]);
+    deleteIds([S.multi]);
     S.multi = null;
   }
   S.action = null;
   // Cmd+double-click skips binding to a shape, like Excalidraw.
-  openTextAt(p, { noBind: e.metaKey });
+  openTextAt(pt(e), { noBind: e.metaKey });
   dirty();
 }
 
@@ -2137,6 +2142,7 @@ function navigateBoards(dir) {
 // ---------------------------------------------------------------------------
 
 function reset() {
+  tabletDown = false;
   if (S.editing) {
     S.editing.ta.remove();
     S.editing = null;
@@ -2209,6 +2215,7 @@ function openNote(kind, suggestions = {}, prefill = null, shot) {
 }
 
 window.SD = {
+  tabletInput: false,
   annotationCrop,
   reset,
   close,
