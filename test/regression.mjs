@@ -353,6 +353,30 @@ try {
   await page.keyboard.type('pen');
   assert.equal(await page.locator('textarea.text-editor').inputValue(), 'pen');
 
+  // Space hands off a complete board, never text, a note or an active drag.
+  await page.evaluate(() => {
+    window.handoffs = 0;
+    window.webkit.messageHandlers.bridge.postMessage = msg => {
+      if (msg.type === 'interact') window.handoffs++;
+    };
+  });
+  await page.keyboard.press('Space');
+  assert.equal(await page.locator('textarea.text-editor').inputValue(), 'pen ');
+  await page.evaluate(() => SD.openNote('screenshot'));
+  await page.keyboard.press('Space');
+  await page.evaluate(() => SD.show('click-through'));
+  await page.mouse.move(100, 200);
+  await page.mouse.down();
+  await page.keyboard.press('Space');
+  await page.mouse.move(240, 250);
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => window.handoffs), 0);
+  await page.keyboard.press('Space');
+  assert.equal(await page.evaluate(() => window.handoffs), 1);
+  assert.deepEqual(await marks(), ['freedraw']);
+  await page.keyboard.press('Meta+z');
+  assert.deepEqual(await marks(), []);
+
   console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation + annotated crops + tablet gestures).');
 } finally {
   await cleanup();

@@ -1953,6 +1953,15 @@ function onKeyDown(e) {
   const mod = e.metaKey || e.ctrlKey;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
+  if (e.key === ' ' && !mod && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    if (e.repeat || S.action) return;
+    if (S.multi) finishMulti();
+    S.lastEsc = 0;
+    bridge({ type: 'interact' });
+    return;
+  }
+
   // Tab: draw over the still of the screen from when ⌥G opened, or the live screen.
   if (e.key === 'Tab' && !mod && !e.altKey) {
     e.preventDefault();
