@@ -377,7 +377,174 @@ try {
   await page.keyboard.press('Meta+z');
   assert.deepEqual(await marks(), []);
 
-  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation + annotated crops + tablet gestures).');
+  // Clicking a line's start closes it into a polygon with the current fill.
+  const line = () => page.evaluate(() => {
+    const el = SD.state.elements.at(-1);
+    return el && { type: el.type, closed: !!el.closed, fill: el.backgroundColor, points: el.points };
+  });
+  const clicks = async (...points) => {
+    for (const [x, y] of points) {
+      await page.mouse.move(x, y);
+      await page.mouse.click(x, y);
+    }
+  };
+  const drag = async (from, ...to) => {
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    for (const q of to) await page.mouse.move(...q);
+    await page.mouse.up();
+  };
+  const selected = () => page.evaluate(() => SD.state.selected.size);
+  const blue = 'rgba(25, 113, 194, 0.3)';
+  const red = 'rgba(224, 49, 49, 0.3)';
+  const fresh = async () => {
+    await page.evaluate(() => { SD.reset(); SD.tabletInput = false; });
+    await page.keyboard.press('F6');
+  };
+
+  await fresh();
+  await page.keyboard.press('F2');
+  await page.keyboard.press('w');
+  await clicks([200, 200], [400, 180], [420, 360]);
+  await page.mouse.move(205, 204);
+  assert.equal((await line()).closed, true, 'hovering the start previews the closed shape');
+  await page.mouse.move(260, 300);
+  assert.deepEqual([(await line()).closed, (await line()).fill], [false, null], 'moving off the start reopens it');
+  await clicks([205, 204]);
+  const triangle = { type: 'line', closed: true, fill: blue, points: [[200, 200], [400, 180], [420, 360], [200, 200]] };
+  assert.deepEqual(await line(), triangle);
+  assert.deepEqual(await page.evaluate(() => [SD.state.tool, SD.state.multi]), ['select', null]);
+
+  // Fill keys recolour and clear it, and undo and redo cover the whole shape.
+  await page.keyboard.press('F1');
+  assert.equal((await line()).fill, red);
+  await page.keyboard.press('F6');
+  assert.equal((await line()).fill, null);
+  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('Meta+z');
+  assert.deepEqual(await line(), triangle);
+  await page.keyboard.press('Meta+z');
+  assert.deepEqual(await marks(), []);
+  await page.keyboard.press('Meta+Shift+z');
+  assert.deepEqual(await line(), triangle);
+
+  // Its joined corner is one point, and the closing side can be bent like any other.
+  await page.keyboard.press('v');
+  await clicks([350, 240]);
+  assert.equal(await selected(), 1, 'a filled polygon is selected from inside');
+  await drag([200, 200], [180, 160], [150, 150]);
+  assert.deepEqual((await line()).points, [[150, 150], [400, 180], [420, 360], [150, 150]]);
+  await drag([285, 255], [200, 300], [180, 340]);
+  assert.deepEqual((await line()).points, [[150, 150], [400, 180], [420, 360], [180, 340], [150, 150]]);
+
+  // It stays closed through a nudge, resize, rotation, copy and paste, and history.
+  await page.keyboard.press('Shift+ArrowRight');
+  await drag([433, 368], [500, 420]);
+  const [left, top, right] = await page.evaluate(() => {
+    const { points } = SD.state.elements.at(-1);
+    const xs = points.map((p) => p[0]);
+    return [Math.min(...xs), Math.min(...points.map((p) => p[1])), Math.max(...xs)];
+  });
+  assert.deepEqual([left, Math.round(right)], [155, 492], 'the corner handle resizes it');
+  await drag([(left + right) / 2, top - 20], [420, 180]);
+  assert.notEqual((await line()).points[0][0], left, 'the top handle rotates it');
+  await page.keyboard.press('Meta+c');
+  await page.mouse.move(800, 500);
+  await page.keyboard.press('Meta+v');
+  const pasted = await line();
+  assert.equal(pasted.closed, true);
+  assert.equal(pasted.fill, blue);
+  assert.equal(pasted.points.length, 5);
+  assert.deepEqual(pasted.points.at(-1), pasted.points[0]);
+  await page.evaluate(async () => { await SD.close(); SD.show('polygon'); });
+  await page.keyboard.press('ArrowUp');
+  assert.deepEqual(await line(), pasted);
+
+  // An unfilled polygon is only hit on its outline, including the closing side.
+  await fresh();
+  await page.keyboard.press('w');
+  await clicks([200, 200], [400, 200], [400, 400], [200, 400], [200, 200]);
+  assert.equal((await line()).fill, null);
+  await page.keyboard.press('Escape');
+  await clicks([300, 300]);
+  assert.equal(await selected(), 0);
+  await clicks([200, 300]);
+  assert.equal(await selected(), 1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('e');
+  await clicks([300, 300]);
+  assert.deepEqual(await marks(), ['line']);
+  await clicks([200, 300]);
+  assert.deepEqual(await marks(), []);
+
+  // Dragging either end of a finished line onto the other closes it.
+  for (const [from, to] of [[[260, 420], [200, 200]], [[200, 200], [260, 420]]]) {
+    await fresh();
+    await page.keyboard.press('w');
+    await clicks([200, 200], [400, 180], [420, 360], [260, 420]);
+    await page.keyboard.press('Enter');
+    assert.equal((await line()).closed, false);
+    await page.keyboard.press('F1');
+    assert.equal((await line()).fill, null, 'an open line has no fill');
+    await drag(from, [to[0] + 6, to[1] + 5], [300, 500]);
+    assert.deepEqual([(await line()).closed, (await line()).points.length], [false, 4], 'dragging away before release leaves it open');
+    await drag([300, 500], [to[0] + 6, to[1] + 5]);
+    const joined = await line();
+    assert.deepEqual([joined.closed, joined.fill, joined.points], [true, red, [to, [400, 180], [420, 360], to]]);
+    await page.keyboard.press('Meta+z');
+    assert.deepEqual([(await line()).closed, (await line()).fill], [false, null]);
+  }
+
+  // Whatever finishes the line keeps the shape being previewed, in the fill
+  // picked last, and what's on screen matches a fresh redraw.
+  const pixels = () => page.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const canvas = document.getElementById('canvas');
+    return [...canvas.getContext('2d').getImageData(180, 160, 260, 220).data].join();
+  });
+  await fresh();
+  await page.keyboard.press('w');
+  await clicks([200, 200], [400, 180], [420, 360]);
+  await page.mouse.move(203, 203);
+  await page.keyboard.press('F1');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await line(), { ...triangle, fill: red });
+  for (const change of ['F2', 'x', 'F6', 'x']) {
+    await clicks([300, 190]);
+    await page.keyboard.press(change);
+    await page.keyboard.press('Escape');
+    const shown = await pixels();
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    assert.ok(shown === await pixels(), `stale pixels after ${change}`);
+  }
+
+  // Two-segment lines and arrows have nothing to close.
+  await fresh();
+  await page.keyboard.press('w');
+  await clicks([200, 200], [400, 200], [200, 200]);
+  await page.keyboard.press('Enter');
+  assert.equal((await line()).closed, false);
+  await fresh();
+  await page.keyboard.press('a');
+  await clicks([200, 200], [400, 200], [400, 400], [200, 200]);
+  await page.keyboard.press('Enter');
+  assert.equal((await line()).closed, false);
+
+  // Finishing a line with a double-click must not open a text box on it.
+  for (const end of [[300, 450], [200, 200]]) {
+    await fresh();
+    await page.keyboard.press('w');
+    await clicks([200, 200], [400, 200], [400, 400]);
+    await page.mouse.dblclick(...end);
+    assert.deepEqual(await marks(), ['line']);
+    assert.equal(await page.locator('textarea.text-editor').count(), 0);
+    assert.equal((await line()).closed, end[0] === 200);
+  }
+  await page.mouse.dblclick(800, 500);
+  assert.deepEqual(await marks(), ['line', 'text'], 'a later double-click still adds text');
+
+  console.log('Regression PASSED (deferred commit + mid-drag undo + lazy font subset invalidation + annotated crops + tablet gestures + polygons).');
 } finally {
   await cleanup();
   server.close();

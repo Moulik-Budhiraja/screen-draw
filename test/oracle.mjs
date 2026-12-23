@@ -441,6 +441,24 @@ async function runOracle() {
     // 41. Close & persist boards
     await page.evaluate(() => window.SD.close());
     await snap('41_close_and_save_history');
+
+    // 42-45. Close a line into a filled polygon, then reload it from history
+    await page.keyboard.press('Digit2');
+    await page.keyboard.press('F3');
+    await page.keyboard.press('w');
+    for (const [x, y] of [[300, 200], [600, 180], [450, 320], [620, 460], [310, 440]]) {
+      await page.mouse.move(x, y);
+      await page.mouse.click(x, y);
+    }
+    await page.mouse.move(360, 300);
+    await snap('42_polygon_open');
+    await page.mouse.move(304, 205);
+    await snap('43_polygon_join_preview');
+    await page.mouse.click(304, 205);
+    await snap('44_polygon_closed');
+    await page.evaluate(() => window.SD.close());
+    await page.keyboard.press('ArrowUp');
+    await snap('45_polygon_from_history');
   } finally {
     await cleanup();
     server.close();

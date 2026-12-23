@@ -61,12 +61,12 @@ off. Time phrases filter by when it was taken, and the list says what they were 
 | Q | Pen (default) |
 | V | Select |
 | R / D / C | Rectangle / diamond / ellipse |
-| A / W | Arrow / line (drag, or click-click-click then Enter) |
+| A / W | Arrow / line (drag, or click-click-click then Enter). Click a line's start to close it into a polygon |
 | T | Text |
 | E | Eraser |
 | Double-click (mouse or trackpad) | Text box anywhere; near a shape's center it labels the shape and moves with it. With a tablet, press T and tap to add text |
 | 1–5 | Stroke: red, blue, green, black, white |
-| F1–F5 | Fill (a tint of that color); F6 clears. Shift+1–5 / Shift+6 do the same if your F-keys are media keys |
+| F1–F5 | Fill shapes and polygons (a tint of that color); F6 clears. Shift+1–5 / Shift+6 do the same if your F-keys are media keys |
 | X | Toggle solid / dotted |
 | Space | Use the live screen underneath your drawing. Press ⌥G to resume drawing over the live screen. Tab brings back the original still. |
 | Tab | Draw over the live screen instead of the still of it from when you pressed ⌥G, and back. The still needs Screen Recording access, which the app asks for the first time you press ⌥G; without it you draw over the live screen |
@@ -86,6 +86,7 @@ off. Time phrases filter by when it was taken, and the list says what they were 
 With the select tool: drag corners to resize (⇧ keeps the ratio, ⌥ resizes from the center),
 drag an edge to resize one side, drag the dot above the box to rotate (⇧ snaps to 15°),
 drag line/arrow points to move them and the faint midpoint dots to bend them,
+drag one end of a line onto the other to close it into a polygon,
 ⌥-drag to duplicate, ⇧-click to add to the selection, drag on empty space to box-select.
 
 The first time it runs from Applications, Screen Utils adds itself to Login Items

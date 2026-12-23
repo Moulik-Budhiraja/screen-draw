@@ -540,6 +540,54 @@
       "elementCount": 0,
       "selectedCount": 0,
       "boardCount": 6
+    },
+    {
+      "name": "42_polygon_open",
+      "width": 1280,
+      "height": 800,
+      "pixelHash": "8561dcd6e58ee16724565980fae70643272102006cb68076371d543bb52007ee",
+      "elementsHash": "13a7d28790f34d174aeb213c8571756b6f9c7c3a5ba6fbb71b92f5ce5122d5c2",
+      "boardsHash": "6a597f2b938ce3db8de09c852d86d87d29b0625197c826fe24267f19bd633144",
+      "bridgeHistoryHash": "6a597f2b938ce3db8de09c852d86d87d29b0625197c826fe24267f19bd633144",
+      "elementCount": 1,
+      "selectedCount": 0,
+      "boardCount": 6
+    },
+    {
+      "name": "43_polygon_join_preview",
+      "width": 1280,
+      "height": 800,
+      "pixelHash": "73de89ab647fd443d538906e444735cf10eeee6dfded0c0c14834dcebf06a430",
+      "elementsHash": "4d3b6f381312141ea08092cfe7fb1de1c854c6c2a0ccdf399d5bd9a3c3b12bf2",
+      "boardsHash": "6a597f2b938ce3db8de09c852d86d87d29b0625197c826fe24267f19bd633144",
+      "bridgeHistoryHash": "6a597f2b938ce3db8de09c852d86d87d29b0625197c826fe24267f19bd633144",
+      "elementCount": 1,
+      "selectedCount": 0,
+      "boardCount": 6
+    },
+    {
+      "name": "44_polygon_closed",
+      "width": 1280,
+      "height": 800,
+      "pixelHash": "f43962f4ca9ba85da87b84d0436df81dd092e4c43b7a86b3bcb51f91ffceb03a",
+      "elementsHash": "4d3b6f381312141ea08092cfe7fb1de1c854c6c2a0ccdf399d5bd9a3c3b12bf2",
+      "boardsHash": "6a597f2b938ce3db8de09c852d86d87d29b0625197c826fe24267f19bd633144",
+      "bridgeHistoryHash": "6a597f2b938ce3db8de09c852d86d87d29b0625197c826fe24267f19bd633144",
+      "elementCount": 1,
+      "selectedCount": 1,
+      "boardCount": 6
+    },
+    {
+      "name": "45_polygon_from_history",
+      "width": 1280,
+      "height": 800,
+      "pixelHash": "59f0e4c736de3384bfc2fb8929d6347c49dd0801187b739ebd6705f295a7a3b4",
+      "elementsHash": "4d3b6f381312141ea08092cfe7fb1de1c854c6c2a0ccdf399d5bd9a3c3b12bf2",
+      "boardsHash": "184fe29f2e1c280c5600e6bccba914694d4a79b0ebbf4c1bee17027f313597b7",
+      "bridgeHistoryHash": "184fe29f2e1c280c5600e6bccba914694d4a79b0ebbf4c1bee17027f313597b7",
+      "elementCount": 1,
+      "selectedCount": 0,
+      "boardCount": 7
     }
   ]
 }
