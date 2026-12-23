@@ -65,12 +65,58 @@ export const hasPoints = (el) => isLinear(el) || el.type === 'freedraw';
 
 export const freedrawSize = (el) => el.strokeWidth * 4.25;
 
+// A line whose end was joined to its start. Its last point repeats the first.
+export const isClosed = (el) => el.type === 'line' && !!el.closed;
+
+const POLYGON_RADIUS = 12;
+
+// Straight sides with rounded corners: for each vertex, where its corner
+// starts, the vertex itself (the curve's control point) and where it ends.
+// The radius is smaller than a rectangle's so the ink stays by the clicked point.
+export const polygonCorners = (points) => {
+  const ring = points.slice(0, -1);
+  const n = ring.length;
+  return ring.map((v, i) => {
+    const a = ring[(i + n - 1) % n];
+    const b = ring[(i + 1) % n];
+    const da = dist(v, a);
+    const db = dist(v, b);
+    const r = Math.min(POLYGON_RADIUS, da * 0.25, db * 0.25);
+    const toward = (q, d) => (d ? [v[0] + ((q[0] - v[0]) * r) / d, v[1] + ((q[1] - v[1]) * r) / d] : v.slice());
+    return [toward(a, da), v, toward(b, db)];
+  });
+};
+
+const samplePolygon = (points, steps = 6) => {
+  const out = [];
+  for (const [a, v, b] of polygonCorners(points)) {
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const u = 1 - t;
+      out.push([0, 1].map((k) => u * u * a[k] + 2 * u * t * v[k] + t * t * b[k]));
+    }
+  }
+  out.push(out[0].slice());
+  return out;
+};
+
+// Even-odd, which is how a polygon that crosses itself is filled.
+export const insidePolygon = (p, path) => {
+  let inside = false;
+  for (let i = 0; i < path.length - 1; i++) {
+    const [ax, ay] = path[i];
+    const [bx, by] = path[i + 1];
+    if (ay > p[1] !== by > p[1] && p[0] < ax + ((p[1] - ay) * (bx - ax)) / (by - ay)) inside = !inside;
+  }
+  return inside;
+};
+
 // Points actually drawn for a linear element (curved when more than two points).
-export const linearPath = (el) => sampleCurve(el.points);
+export const linearPath = (el) => (isClosed(el) ? samplePolygon(el.points) : sampleCurve(el.points));
 
 // Axis-aligned bounds in screen space.
 export const getAABB = (el) => {
-  if (isLinear(el)) return boundsOfPoints(linearPath(el));
+  if (isLinear(el)) return boundsOfPoints(isClosed(el) ? el.points : linearPath(el));
   if (el.type === 'freedraw') {
     const [x0, y0, x1, y1] = boundsOfPoints(el.points);
     const r = freedrawSize(el) / 2;

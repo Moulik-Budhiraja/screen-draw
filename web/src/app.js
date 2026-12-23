@@ -20,6 +20,7 @@ const HANDLE_SIZE = 8;
 const SELECTION_PADDING = 4;
 const ROTATION_OFFSET = 16;
 const POINT_RADIUS = 5;
+const JOIN_DISTANCE = 10; // how close a line's end has to be to its start to join it
 const BOUND_TEXT_PADDING = 5;
 const DOUBLE_ESC_MS = 450;
 const NUDGE = 1;
@@ -139,6 +140,8 @@ const snapshotRenderEntry = (el, editingId) => {
       strokeStyle: el.strokeStyle,
       strokeWidth: el.strokeWidth,
       seed: el.seed,
+      closed: G.isClosed(el),
+      backgroundColor: el.backgroundColor,
       ptsSnap: el.points.map((p) => [p[0], p[1]]),
     };
   }
@@ -203,6 +206,8 @@ const renderEntryMatches = (entry, el, editingId) => {
       entry.strokeStyle !== el.strokeStyle ||
       entry.strokeWidth !== el.strokeWidth ||
       entry.seed !== el.seed ||
+      entry.closed !== G.isClosed(el) ||
+      entry.backgroundColor !== el.backgroundColor ||
       entry.ptsSnap.length !== el.points.length
     ) return false;
     for (let i = 0; i < el.points.length; i++) {
@@ -388,6 +393,7 @@ function render() {
     drawTopLevel(ctx, rc, els[i], editingId);
   }
   drawSelection();
+  drawJoinTarget();
   drawMarquee();
   drawSizeHint();
 }
@@ -484,6 +490,16 @@ const newElement = (type, props) => ({
   groupIds: [],
   ...props,
 });
+
+const canFill = (el) => G.isBoxShape(el) || G.isClosed(el);
+
+// Closing a line makes it a polygon with the current fill. Open lines have none.
+const setClosed = (el, closed) => {
+  if (closed === G.isClosed(el)) return;
+  if (closed) el.closed = true;
+  else delete el.closed;
+  el.backgroundColor = closed ? S.fill : null;
+};
 
 const outerGroup = (el) => (el.groupIds?.length ? el.groupIds[el.groupIds.length - 1] : null);
 
@@ -761,7 +777,12 @@ const hitElement = (el, p, { tol = HIT_TOLERANCE, strokeOnly = false } = {}) => 
     if (S.selected.has(el.id) && G.insideShape(el, p)) return true;
     return false;
   }
-  if (G.isLinear(el)) return G.distToPolyline(p, G.linearPath(el)) <= tol + el.strokeWidth / 2;
+  if (G.isLinear(el)) {
+    const path = G.linearPath(el);
+    if (G.distToPolyline(p, path) <= tol + el.strokeWidth / 2) return true;
+    if (strokeOnly || !G.isClosed(el)) return false;
+    return !!(el.backgroundColor || S.selected.has(el.id)) && G.insidePolygon(p, path);
+  }
   if (el.type === 'freedraw') return G.distToPolyline(p, el.points) <= tol + G.freedrawSize(el) / 2;
   return false;
 };
@@ -817,12 +838,15 @@ const getHandles = () => {
   const handles = [];
   const el = frame.single;
   if (el && G.isLinear(el)) {
-    el.points.forEach((pt, i) => handles.push({ kind: 'point', index: i, pos: pt }));
+    const closed = G.isClosed(el);
+    el.points.forEach((pt, i) => {
+      if (!closed || i < el.points.length - 1) handles.push({ kind: 'point', index: i, pos: pt });
+    });
     for (let i = 0; i < el.points.length - 1; i++) {
       const a = el.points[i];
       const b = el.points[i + 1];
       if (G.dist(a, b) > 30) {
-        const mid = el.points.length > 2 ? midOnCurve(el, i) : [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        const mid = el.points.length > 2 && !closed ? midOnCurve(el, i) : [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
         handles.push({ kind: 'mid', index: i, pos: mid });
       }
     }
@@ -903,6 +927,24 @@ const strokeRotatedRect = (x, y, w, h, angle, dashed) => {
   ctx.restore();
 };
 
+const drawPoint = (pos, solid) => {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(pos[0], pos[1], POINT_RADIUS, 0, Math.PI * 2);
+  ctx.lineWidth = 1;
+  ctx.fillStyle = solid ? SELECTION_COLOR : 'rgba(255, 255, 255, 0.9)';
+  ctx.strokeStyle = '#5e5ad8';
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+};
+
+// While clicking out a line, mark its start once clicking there would close it.
+function drawJoinTarget() {
+  const el = S.multi && byId(S.multi);
+  if (el && canJoin(el, el.points.slice(0, -1))) drawPoint(el.points[0], G.isClosed(el));
+}
+
 function drawSelection() {
   if (S.editing || S.multi || !S.selected.size) return;
   const busy = S.action && ['create-box', 'create-linear', 'freedraw', 'marquee'].includes(S.action.type);
@@ -938,12 +980,7 @@ function drawSelection() {
     ctx.beginPath();
     ctx.setLineDash([]);
     if (h.kind === 'point') {
-      ctx.arc(h.pos[0], h.pos[1], POINT_RADIUS, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.strokeStyle = '#5e5ad8';
-      ctx.fill();
-      ctx.stroke();
-      ctx.strokeStyle = SELECTION_COLOR;
+      drawPoint(h.pos, h.index === 0 && S.action?.joined);
     } else if (h.kind === 'mid') {
       ctx.arc(h.pos[0], h.pos[1], POINT_RADIUS, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(177, 151, 252, 0.7)';
@@ -1046,10 +1083,14 @@ const setTool = (tool) => {
 const pt = (e) => [e.clientX, e.clientY];
 // dblclick is a MouseEvent, so remember the input that started the stroke.
 let tabletDown = false;
+// Whether each of the last two presses finished a multi-point line. A
+// double-click containing one is part of drawing the line, not a new text box.
+let linePresses = [false, false];
 
 function onPointerDown(e) {
   if (e.button !== 0) return;
   tabletDown = e.pointerType === 'pen' || window.SD.tabletInput;
+  linePresses = [linePresses[1], false];
   const p = pt(e);
   S.pointer = p;
   if (S.editing) {
@@ -1084,10 +1125,7 @@ function onPointerMove(e) {
     if (S.multi) {
       const el = byId(S.multi);
       if (el) {
-        const prev = el.points[el.points.length - 2];
-        const pts = el.points.slice();
-        pts[pts.length - 1] = e.shiftKey ? G.snapAngle(prev, p) : p;
-        el.points = pts;
+        aimMulti(el, p, e.shiftKey);
         dirty();
       }
     }
@@ -1184,7 +1222,7 @@ function onDoubleClick(e) {
     finishMulti();
     return;
   }
-  if (tabletDown) return;
+  if (tabletDown || linePresses.includes(true)) return;
 
   // Throw away the dots the two clicks left behind in pen mode.
   if (S.pendingDots.length) {
@@ -1421,7 +1459,7 @@ function updateRotate(a, p, e) {
 
 function startPointDrag(el, index, p) {
   el.points = el.points.slice();
-  S.action = { type: 'point', id: el.id, index, start: p, orig: el.points.map((pt) => pt.slice()) };
+  S.action = { type: 'point', id: el.id, index, start: p, orig: el.points.map((pt) => pt.slice()), joined: false };
   dirty();
 }
 
@@ -1435,6 +1473,17 @@ function updatePoint(a, p, e) {
     if (neighbor) np = G.snapAngle(neighbor, np);
   }
   const pts = el.points.slice();
+  const last = pts.length - 1;
+  if (G.isClosed(el) && !a.joined) {
+    // The start and end of a closed line move as one point.
+    if (a.index === 0) pts[last] = np.slice();
+  } else if (a.index === 0 || a.index === last) {
+    const other = pts[last - a.index];
+    const corners = a.index === 0 ? pts.slice(1) : pts.slice(0, -1);
+    a.joined = canJoin(el, corners) && G.dist(np, other) <= JOIN_DISTANCE;
+    if (a.joined) np = other.slice();
+    setClosed(el, a.joined);
+  }
   pts[a.index] = np;
   el.points = pts;
 }
@@ -1483,8 +1532,16 @@ function updateLinear(a, p, e) {
 
 const dedupe = (pts) => pts.filter((q, i) => i === 0 || G.dist(q, pts[i - 1]) > 2);
 
+// A line needs three corners before joining its ends makes a shape.
+const canJoin = (el, corners) => el.type === 'line' && dedupe(corners).length >= 3;
+
 function finishLinear(el) {
-  el.points = dedupe(el.points);
+  if (G.isClosed(el)) {
+    const ring = dedupe(el.points.slice(0, -1));
+    while (ring.length > 1 && G.dist(ring[ring.length - 1], ring[0]) <= 2) ring.pop();
+    setClosed(el, ring.length >= 3);
+    el.points = G.isClosed(el) ? [...ring, ring[0].slice()] : ring;
+  } else el.points = dedupe(el.points);
   if (el.points.length < 2) {
     deleteIds([el.id]);
     return;
@@ -1495,20 +1552,30 @@ function finishLinear(el) {
   setCursor(baseCursor());
 }
 
+// Point the segment being placed at the pointer, or at the line's start to close it.
+function aimMulti(el, p, shift) {
+  const placed = el.points.slice(0, -1);
+  const last = placed[placed.length - 1];
+  const d = G.dist(p, placed[0]);
+  const joins = canJoin(el, placed) && d <= JOIN_DISTANCE && d <= G.dist(p, last);
+  el.points = [...placed, joins ? placed[0].slice() : shift ? G.snapAngle(last, p) : p];
+  setClosed(el, joins);
+}
+
 function multiDown(p, e) {
   const el = byId(S.multi);
   if (!el) {
     S.multi = null;
     return;
   }
-  const committed = el.points.slice(0, -1);
-  const last = committed[committed.length - 1];
-  if (committed.length >= 2 && G.dist(p, last) < 8) {
+  aimMulti(el, p, e.shiftKey);
+  const placed = el.points.slice(0, -1);
+  if (G.isClosed(el) || (placed.length >= 2 && G.dist(p, placed[placed.length - 1]) < 8)) {
+    linePresses[1] = true;
     finishMulti();
     return;
   }
-  const q = e.shiftKey ? G.snapAngle(last, p) : p;
-  el.points = [...el.points.slice(0, -1), q, q.slice()];
+  el.points = [...el.points, el.points[el.points.length - 1].slice()];
   dirty();
 }
 
@@ -1516,7 +1583,7 @@ function finishMulti() {
   const el = byId(S.multi);
   S.multi = null;
   if (!el) return;
-  el.points = el.points.slice(0, -1);
+  if (!G.isClosed(el)) el.points = el.points.slice(0, -1);
   finishLinear(el);
   dirty();
 }
@@ -1711,8 +1778,10 @@ const setStrokeColor = (color) => {
 
 const setFill = (color) => {
   S.fill = color;
+  const drawing = S.multi && byId(S.multi);
+  if (drawing && G.isClosed(drawing)) drawing.backgroundColor = color;
   applyStyle((el) => {
-    if (G.isBoxShape(el)) el.backgroundColor = color;
+    if (canFill(el)) el.backgroundColor = color;
   });
 };
 

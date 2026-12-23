@@ -2,7 +2,7 @@
 // options Excalidraw uses), pen strokes through perfect-freehand.
 import rough from 'roughjs';
 import { getStroke } from 'perfect-freehand';
-import { boundsOfPoints, isBoxShape, isLinear, sampleCurve, dist } from './geometry.js';
+import { boundsOfPoints, isBoxShape, isClosed, isLinear, polygonCorners, sampleCurve, dist } from './geometry.js';
 
 const generator = rough.generator();
 const shapeCache = new WeakMap();
@@ -38,7 +38,7 @@ const roughOptions = (el, w, h, continuousPath = false) => {
     stroke: el.strokeColor,
     preserveVertices: continuousPath,
   };
-  if (isBoxShape(el)) {
+  if (isBoxShape(el) || isClosed(el)) {
     o.fillStyle = 'solid';
     o.fill = el.backgroundColor || undefined;
     if (el.type === 'ellipse') o.curveFitting = 1;
@@ -102,6 +102,10 @@ const buildShapes = (el, w, h, local) => {
   }
   if (el.type === 'ellipse') {
     return [generator.ellipse(w / 2, h / 2, w, h, roughOptions(el, w, h))];
+  }
+  if (isClosed(el)) {
+    const d = polygonCorners(local).map(([a, v, b], i) => `${i ? 'L' : 'M'} ${a.join(' ')} Q ${v.join(' ')}, ${b.join(' ')}`);
+    return [generator.path(`${d.join(' ')} Z`, roughOptions(el, w, h, true))];
   }
   if (isLinear(el)) {
     const o = roughOptions(el, w, h);
@@ -190,6 +194,8 @@ const getLinearShapes = (el, x0, y0, x1, y1) => {
     hit.strokeStyle === el.strokeStyle &&
     hit.strokeWidth === el.strokeWidth &&
     hit.seed === el.seed &&
+    hit.closed === isClosed(el) &&
+    hit.backgroundColor === el.backgroundColor &&
     hit.local.length === pts.length
   ) {
     let same = true;
@@ -209,6 +215,8 @@ const getLinearShapes = (el, x0, y0, x1, y1) => {
     strokeStyle: el.strokeStyle,
     strokeWidth: el.strokeWidth,
     seed: el.seed,
+    closed: isClosed(el),
+    backgroundColor: el.backgroundColor,
     local,
     shapes,
   });
