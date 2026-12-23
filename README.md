@@ -68,6 +68,7 @@ off. Time phrases filter by when it was taken, and the list says what they were 
 | 1–5 | Stroke: red, blue, green, black, white |
 | F1–F5 | Fill (a tint of that color); F6 clears. Shift+1–5 / Shift+6 do the same if your F-keys are media keys |
 | X | Toggle solid / dotted |
+| Space | Use the live screen underneath your drawing. Press ⌥G to resume drawing over the live screen. Tab brings back the original still. |
 | Tab | Draw over the live screen instead of the still of it from when you pressed ⌥G, and back. The still needs Screen Recording access, which the app asks for the first time you press ⌥G; without it you draw over the live screen |
 | ⌘G | Group, or ungroup if a group is selected |
 | ⌘↑ / ⌘↓ | Bring forward / send backward (add ⇧ or ⌥ for front / back) |

@@ -25,7 +25,7 @@ final class OverlayPanel: NSPanel {
     var copyAnnotations: (() -> Void)?
     var pointerDown: ((_ fromTablet: Bool) -> Void)?
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { !ignoresMouseEvents }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
@@ -402,7 +402,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc func toggle() {
         if captureOnly { return editPath == nil ? drawOnCapture() : hide() }
+        if isShown && window.ignoresMouseEvents { return resumeDrawing() }
         isShown ? hide() : show()
+    }
+
+    private func interactThroughDrawing() {
+        guard isShown, !captureOnly, !noteOpen, pendingCopy == nil, window.isKeyWindow else { return }
+        // Keep the original still for Tab and history. Resume over the live
+        // screen so the changes made underneath remain visible.
+        showsSnapshot = false
+        updateFrozenView()
+        window.ignoresMouseEvents = true
+        window.resignKey()
+    }
+
+    private func resumeDrawing() {
+        window.ignoresMouseEvents = false
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(webView)
     }
 
     private func show() {
@@ -424,8 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         shownShot = sessionShot
         webView.evaluateJavaScript("window.SD && SD.show('\(sessionShot)')") { [weak self] _, _ in
             guard let self, self.isShown else { return }
-            self.window.makeKeyAndOrderFront(nil)
-            self.window.makeFirstResponder(self.webView)
+            self.resumeDrawing()
             NSLog("ScreenUtils: shown (key window: \(self.window.isKeyWindow))")
         }
     }
@@ -458,7 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // the overlay loses keyboard focus, dismiss it so it never sits on top of
     // the screen eating clicks.
     @objc private func windowDidResignKey() {
-        if isShown { hide() }
+        if isShown && !window.ignoresMouseEvents { hide() }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -476,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             saveHistory(json, shots: shots)
         case "background": toggleSnapshot()
+        case "interact": interactThroughDrawing()
         case "board": showBoardShot(body["shot"] as? String)
         case "note": noteFinished(body)
         default: break
@@ -681,7 +698,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc func capture() {
         guard !noteOpen, pendingCopy == nil, !takingScreenshot else { return }
-        if isShown { return captureDrawing() }
+        if isShown {
+            if window.ignoresMouseEvents { resumeDrawing() }
+            return captureDrawing()
+        }
         guard #available(macOS 14.0, *) else {
             NSLog("ScreenUtils: screenshots need macOS 14")
             return
